@@ -1,0 +1,15 @@
+{
+  "length_m": 3.0,
+  "width_m": 3.0,
+  "ceiling_m": 3.0,
+  "height_m": 2.0,
+  "side_clearance_m": 0.5,
+  "top_clearance_m": 0.5,
+  "position_reserve_m": 0.25,
+  "usable_frame_length_m": null,
+  "usable_frame_width_m": null,
+  "overlap": 0.6,
+  "room_x_in_sdk_deg": null,
+  "room_y_sign": null,
+  "capture_pattern": "auto"
+}

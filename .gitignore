@@ -5,7 +5,7 @@ __pycache__/
 venv/
 env/
 
-# ML weights & datasets
+# ML weights & datasets & flight captures
 *.pt
 *.onnx
 *.rknn
@@ -13,6 +13,9 @@ datasets/
 runs/
 output/
 captures/
+outbox/
+received/
+.hardware.lock
 
 # OS & IDE
 .DS_Store

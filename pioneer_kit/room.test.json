@@ -1,0 +1,12 @@
+{
+  "length_m": 3.0,
+  "width_m": 3.0,
+  "ceiling_m": 3.0,
+  "height_m": 2.0,
+  "side_clearance_m": 0.35,
+  "top_clearance_m": 0.5,
+  "position_reserve_m": 0.25,
+  "room_x_in_sdk_deg": 0,
+  "room_y_sign": 1,
+  "test_square_side_m": 1.5
+}
