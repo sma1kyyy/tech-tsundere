@@ -63,7 +63,7 @@ def extract_sharp_frames(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Нарезка резких кадров с видео дрона для датасета YOLO26n")
+    parser = argparse.ArgumentParser(description="Нарезка резких кадров с видео дрона для датасета YOLO26x")
     parser.add_argument("--video", type=Path, required=True, help="Путь к видеофайлу с дрона")
     parser.add_argument("--out", type=Path, default=Path("datasets/raw_frames"), help="Папка кадров")
     parser.add_argument("--min-sharpness", type=float, default=120.0, help="Порог резкости Лапласиана")

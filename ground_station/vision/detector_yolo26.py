@@ -1,11 +1,12 @@
 """
-Модуль детекции, дообучения и экспорта на базе Ultralytics YOLO26n.
+Модуль детекции, дообучения и экспорта на базе Ultralytics YOLO26x.
 Команда «Цундере» — кейс «Обнаружение и картографирование мусора» (tech-tsundere).
 
-Почему YOLO26n:
-- 2.4M параметров, 5.5 GFLOPs (640x640)
-- NMS-free & DFL-free -> идеально для ONNX и квантования INT8 на NPU RK3576 (pioneer_rknn)
-- STAL (Small-Target-Aware Label Assignment) -> высокая точность на мелком мусоре с 2.5 м
+Почему YOLO26x:
+- 55.7M параметров, 193.9 GFLOPs (640x640), точность 57.5 mAP50-95 (COCO)
+- NMS-free & DFL-free, оптимизатор MuSGD
+- STAL (Small-Target-Aware Label Assignment) -> максимальная точность на мелком мусоре с 2.5 м
+- Запускается на наземном ПК/GPU (после передачи кадров с дрона); при необходимости поддерживает лёгкий бортовой профиль yolo26n.pt
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ class TrashDetection:
 
 
 class TrashDetectorYOLO26:
-    def __init__(self, weights_path: str = "yolo26n.pt", conf_threshold: float = 0.30) -> None:
+    def __init__(self, weights_path: str = "yolo26x.pt", conf_threshold: float = 0.30) -> None:
         from ultralytics import YOLO
 
         self.weights_path = weights_path
@@ -67,7 +68,7 @@ class TrashDetectorYOLO26:
         batch: int = 16,
         project_dir: str = "runs/tech_tsundere",
     ) -> str:
-        """Дообучение YOLO26n на собственном датасете с аугментацией под надирную съёмку."""
+        """Дообучение YOLO26x на собственном датасете с аугментацией под надирную съёмку."""
         train_res = self.model.train(
             data=str(data_yaml),
             epochs=epochs,
@@ -79,7 +80,7 @@ class TrashDetectorYOLO26:
             scale=0.35,      # Имитация колебаний высоты 1.5–2.5 м
             hsv_v=0.35,      # Устойчивость к изменению освещения в зале
             project=project_dir,
-            name="yolo26n_trash",
+            name="yolo26x_trash",
         )
         return str(train_res.save_dir)
 
@@ -90,21 +91,21 @@ class TrashDetectorYOLO26:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Детекция / обучение / экспорт YOLO26n")
+    parser = argparse.ArgumentParser(description="Детекция / обучение / экспорт YOLO26x")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_pred = sub.add_parser("predict", help="Инференс на одном фото")
-    p_pred.add_argument("--weights", default="yolo26n.pt")
+    p_pred.add_argument("--weights", default="yolo26x.pt")
     p_pred.add_argument("--source", required=True)
     p_pred.add_argument("--conf", type=float, default=0.30)
 
-    p_train = sub.add_parser("train", help="Дообучение YOLO26n на собранном датасете")
-    p_train.add_argument("--weights", default="yolo26n.pt")
+    p_train = sub.add_parser("train", help="Дообучение YOLO26x на собранном датасете")
+    p_train.add_argument("--weights", default="yolo26x.pt")
     p_train.add_argument("--data", required=True)
     p_train.add_argument("--epochs", type=int, default=50)
 
-    p_exp = sub.add_parser("export", help="Экспорт в ONNX для ПК и RKNN NPU")
-    p_exp.add_argument("--weights", default="yolo26n.pt")
+    p_exp = sub.add_parser("export", help="Экспорт в ONNX / TensorRT")
+    p_exp.add_argument("--weights", default="yolo26x.pt")
 
     args = parser.parse_args()
     detector = TrashDetectorYOLO26(args.weights)

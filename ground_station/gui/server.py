@@ -91,7 +91,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="brand">
     <span>Обнаружение и картографирование мусора</span>
     <span class="badge">Команда «Цундере»</span>
-    <span class="badge">Пионер Мини 2 + YOLO26n</span>
+    <span class="badge">Пионер Мини 2 + YOLO26x</span>
   </div>
   <div class="status">
     <span><span class="dot"></span>БПЛА: 10.42.0.1 (RK3576 + NPU 6 TOPS)</span>
@@ -104,7 +104,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <button class="tab active" onclick="showTab('map', this)">1. Карта мусора (Иконки-кропы)</button>
   <button class="tab" onclick="showTab('flight', this)">2. Полёт и Телеметрия</button>
   <button class="tab" onclick="showTab('camera', this)">3. Мастер камер (Camera-Agnostic)</button>
-  <button class="tab" onclick="showTab('studio', this)">4. Студия ИИ (YOLO26n)</button>
+  <button class="tab" onclick="showTab('studio', this)">4. Студия ИИ (YOLO26x)</button>
 </nav>
 
 <main>
@@ -126,7 +126,7 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
     </div>
     <div class="card">
-      <h2>Реестр находок (YOLO26n)</h2>
+      <h2>Реестр находок (YOLO26x)</h2>
       <div class="metric-grid">
         <div class="metric"><b>5</b><span>Уникальных объектов</span></div>
         <div class="metric"><b>1.6 мм</b><span>GSD на 2.2 м</span></div>
@@ -201,27 +201,27 @@ HTML_PAGE = """<!DOCTYPE html>
   <!-- TAB 4: AI STUDIO -->
   <section id="tab-studio" class="panel">
     <div class="card">
-      <h2>Студия сбора датасета и дообучения YOLO26n (Active Learning)</h2>
+      <h2>Студия сбора датасета и дообучения YOLO26x (Active Learning)</h2>
       <div class="row">
-        <label>Модель<select><option>yolo26n.pt (2.4M params, NMS-free, STAL)</option><option>yolo26n-seg.pt</option></select></label>
+        <label>Модель<select><option>yolo26x.pt (55.7M params, 57.5 mAP, NMS-free, STAL)</option><option>yolo26n.pt (Edge-профиль для NPU дрона)</option></select></label>
         <label>Эпохи<input type="number" value="50"></label>
         <label>Аугментация<input type="text" value="Поворот 360° + масштаб + тени" readonly></label>
       </div>
       <div class="row">
         <button class="btn" onclick="alert('Запущена нарезка резких кадров с видео дрона (фильтр Лапласиана)...')">1. Нарезать видео с дрона</button>
-        <button class="btn secondary" onclick="alert('Запущено дообучение YOLO26n + экспорт ONNX/RKNN для NPU 6 TOPS!')">2. Дообучить & Экспорт в RKNN</button>
+        <button class="btn secondary" onclick="alert('Запущено дообучение YOLO26x + экспорт ONNX/TensorRT!')">2. Дообучить & Экспорт ONNX</button>
       </div>
       <p style="font-size:13px;color:var(--muted);">
-        Поддержка экспорта в <code>ONNX (opset=19)</code> для ПК и <code>.rknn</code> для аппаратного NPU 6 TOPS на борту Пионер Мини 2.
+        Основная постобработка на ПК работает на флагманской <code>YOLO26x</code> для максимальной точности на мелком мусоре; при необходимости доступен экспорт облегчённой <code>YOLO26n</code> в <code>.rknn</code> для NPU дрона.
       </p>
     </div>
     <div class="card">
-      <h2>Спецификации YOLO26n</h2>
+      <h2>Спецификации YOLO26x</h2>
       <ul style="font-size:13px;line-height:1.7;padding-left:18px;">
-        <li>Параметры: <b>2.4M</b> | <b>5.5 GFLOPs</b></li>
-        <li>Скорость CPU ONNX: <b>38.9 мс (+43%)</b></li>
-        <li>Архитектура: <b>NMS-free, без DFL</b></li>
-        <li>Мелкие объекты: <b>STAL + ProgLoss</b></li>
+        <li>Параметры: <b>55.7M</b> | <b>193.9 GFLOPs</b></li>
+        <li>Точность (COCO): <b>57.5 mAP50-95</b></li>
+        <li>Скорость GPU (T4 TRT): <b>~11.3 мс</b></li>
+        <li>Архитектура: <b>NMS-free, без DFL, STAL + ProgLoss</b></li>
       </ul>
     </div>
   </section>
@@ -261,7 +261,7 @@ function selectItem(item, markerEl) {
   document.getElementById("detailBox").innerHTML =
     `<b>Объект #${item.id}: ${item.icon} ${item.cls}</b><br>` +
     `Координаты на карте: <b>X = ${item.x.toFixed(2)} м, Y = ${item.y.toFixed(2)} м</b><br>` +
-    `Уверенность YOLO26n: <b>${(item.conf*100).toFixed(1)}%</b> | Слито кадров (Spatial NMS): <b>${item.obs}</b>`;
+    `Уверенность YOLO26x: <b>${(item.conf*100).toFixed(1)}%</b> | Слито кадров (Spatial NMS): <b>${item.obs}</b>`;
 }
 
 function showTab(name, btn) {
