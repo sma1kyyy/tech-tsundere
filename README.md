@@ -65,7 +65,8 @@ tech-tsundere/
 ├── tests/
 │   └── flight_accuracy_test.py    # Расчёт погрешности полёта (Loop Closure Error & RMSE)
 ├── docs/
-│   ├── CHECKLIST.md               # Боевой чек-лист запуска на дроне и ноутбуке
+│   ├── TEAM_GUIDE.md              # Полный пошаговый гайд для команды (от git clone до YOLO26x)
+│   ├── CHECKLIST.md               # Краткий боевой чек-лист запуска на дроне и ноутбуке
 │   ├── ARCHITECTURE.md            # Полная архитектура, ТТХ железа, сравнение с аналогами
 │   └── PITCH_5MIN.md              # Сценарий 5-минутного выступления и ответы жюри
 ├── requirements.txt
@@ -82,7 +83,7 @@ python3 pioneer_kit/start.py plan
 ```
 
 ### 2. Боевой запуск на дроне и ноутбуке
-См. пошаговую инструкцию в [docs/CHECKLIST.md](docs/CHECKLIST.md):
+Подробная инструкция для всей команды: **[docs/TEAM_GUIDE.md](docs/TEAM_GUIDE.md)** (краткий чек-лист — [docs/CHECKLIST.md](docs/CHECKLIST.md)):
 - На борту: `python3 -u start.py` (раздача) → `python3 -u start.py camera` → `python3 -u start.py fly --confirm-down`
 - На ноутбуке: `python3 pioneer_kit/transfer.py watch` (приём + автосшивка `mosaic.jpg`)
 - Детекция `YOLO26x`: `python3 ground_station/vision/detect_mosaic.py received/<запуск>`
