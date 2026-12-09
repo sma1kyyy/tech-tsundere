@@ -42,7 +42,7 @@
 ## Структура репозитория
 
 ```text
-ecoscout26-tsundere/
+tech-tsundere/
 ├── drone_onboard/                 # Бортовое ПО для Пионер Мини 2 (PioneerOS / pioneer_sdk2)
 │   └── mission_grid.py            # Автономный облёт «змейкой» (Z <= 2.5 м), камера в надир, сбор кадров
 ├── ground_station/                # Наземная станция (ПК / ноутбук)
