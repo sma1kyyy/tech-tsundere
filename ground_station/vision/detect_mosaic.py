@@ -21,10 +21,11 @@ from typing import Dict, List
 
 def detect_on_mosaic(
     run_dir: Path,
-    weights: str = "yolo26x.pt",
+    weights: str = "yolo26x_int8_openvino_model",
     conf: float = 0.30,
     fov_h_deg: float = 70.0,
     default_altitude_m: float = 2.0,
+    device: str = "auto",
 ) -> Path:
     import cv2
     import numpy as np
@@ -51,16 +52,25 @@ def detect_on_mosaic(
     fx = w / (2.0 * math.tan(math.radians(fov_h_deg / 2.0)))
     m_per_px = altitude_m / fx
 
-    model = YOLO(weights)
-    results = model.predict(source=image, conf=conf, imgsz=640, verbose=False)
+    model = YOLO(weights, task="detect")
+    predict_kwargs = {"source": image, "conf": conf, "imgsz": 640, "verbose": False}
+    if device != "auto":
+        predict_kwargs["device"] = device
+    results = model.predict(**predict_kwargs)
 
     crops_dir = run_dir / "crops"
     crops_dir.mkdir(exist_ok=True)
     annotated = image.copy()
     items: List[Dict] = []
 
+    inference_ms = None
     if results:
         res = results[0]
+        if getattr(res, "speed", None):
+            inference_ms = round(
+                res.speed["preprocess"] + res.speed["inference"] + res.speed["postprocess"],
+                2,
+            )
         names = res.names
         for idx, box in enumerate(res.boxes, start=1):
             x1, y1, x2, y2 = [int(round(v)) for v in box.xyxy[0].tolist()]
@@ -108,6 +118,8 @@ def detect_on_mosaic(
             {
                 "project": "tech-tsundere (Команда Цундере)",
                 "model": weights,
+                "device": device,
+                "inference_ms": inference_ms,
                 "altitude_m": altitude_m,
                 "mosaic_size_px": [w, h],
                 "total_objects": len(items),
@@ -118,18 +130,34 @@ def detect_on_mosaic(
         ),
         encoding="utf-8",
     )
-    print(f"[YOLO26x] Найдено объектов: {len(items)} | Карта: {out_map} | Отчёт: {out_json}")
+    speed_info = f" | Время: {inference_ms} мс" if inference_ms is not None else ""
+    print(f"[YOLO26x] Найдено объектов: {len(items)}{speed_info} | Карта: {out_map} | Отчёт: {out_json}")
     return out_json
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Детекция мусора YOLO26x по мозаике pioneer_kit")
+    parser = argparse.ArgumentParser(description="Детекция мусора YOLO26x (PyTorch / OpenVINO INT8) по мозаике")
     parser.add_argument("run_dir", type=Path, help="Папка вылета received/<run>, содержащая mosaic.jpg")
-    parser.add_argument("--weights", default="yolo26x.pt", help="Путь к весам YOLO26x")
+    parser.add_argument(
+        "--weights",
+        default="yolo26x_int8_openvino_model",
+        help="Путь к модели (например, yolo26x_int8_openvino_model или yolo26x.pt)",
+    )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Устройство инференса (например, intel:npu, cpu, 0 или auto)",
+    )
     parser.add_argument("--conf", type=float, default=0.30, help="Порог уверенности")
     parser.add_argument("--fov", type=float, default=70.0, help="Горизонтальный FOV камеры (град)")
     args = parser.parse_args()
-    detect_on_mosaic(args.run_dir, weights=args.weights, conf=args.conf, fov_h_deg=args.fov)
+    detect_on_mosaic(
+        args.run_dir,
+        weights=args.weights,
+        conf=args.conf,
+        fov_h_deg=args.fov,
+        device=args.device,
+    )
 
 
 if __name__ == "__main__":

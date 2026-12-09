@@ -172,20 +172,27 @@ python3 ground_station/vision/detector_yolo26.py train \
 ```
 Лучшие веса появятся в `runs/tech_tsundere/yolo26x_trash/weights/best.pt`.
 
-*(Опционально: для ускорения на CPU/GPU можно экспортировать в ONNX: `python3 ground_station/vision/detector_yolo26.py export --weights best.pt`.)*
+*(Рекомендуется для ноутбуков с Intel NPU, как в `tests/test.py`: экспорт в **OpenVINO INT8** `python3 ground_station/vision/detector_yolo26.py export --weights best.pt --format openvino` → создаст папку `best_int8_openvino_model` для мгновенного запуска с `--device intel:npu`!)*
 
 ---
 
 ## 5. Детекция мусора на сшитой карте (`mosaic.jpg` → иконки-кропы + координаты)
 
-Когда `transfer.py watch` собрал `mosaic.jpg` в папке `received/<запуск>`, запускайте мост с **`YOLO26x`**:
+Когда `transfer.py watch` собрал `mosaic.jpg` в папке `received/<запуск>`, запускайте мост с **`YOLO26x`** (поддерживает и квантованную OpenVINO INT8 на Intel NPU, и обычный `.pt`):
 
 ```bash
+# На ноутбуке с Intel NPU (как в tests/test.py):
 python3 ground_station/vision/detect_mosaic.py \
   pioneer_kit/received/<запуск> \
-  --weights runs/tech_tsundere/yolo26x_trash/weights/best.pt \
+  --weights yolo26x_int8_openvino_model \
+  --device intel:npu \
   --conf 0.30 \
   --fov 70.0
+
+# Или обычная PyTorch-модель (CPU / GPU):
+python3 ground_station/vision/detect_mosaic.py \
+  pioneer_kit/received/<запуск> \
+  --weights runs/tech_tsundere/yolo26x_trash/weights/best.pt
 ```
 
 Что появится в папке вылета `pioneer_kit/received/<запуск>/`:

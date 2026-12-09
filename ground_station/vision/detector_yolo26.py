@@ -26,20 +26,29 @@ class TrashDetection:
 
 
 class TrashDetectorYOLO26:
-    def __init__(self, weights_path: str = "yolo26x.pt", conf_threshold: float = 0.30) -> None:
+    def __init__(
+        self,
+        weights_path: str = "yolo26x_int8_openvino_model",
+        conf_threshold: float = 0.30,
+        device: str = "auto",
+    ) -> None:
         from ultralytics import YOLO
 
         self.weights_path = weights_path
         self.conf_threshold = conf_threshold
-        self.model = YOLO(weights_path)
+        self.device = device
+        self.model = YOLO(weights_path, task="detect")
 
     def predict_image(self, image_path: str | Path) -> List[TrashDetection]:
-        results = self.model.predict(
-            source=str(image_path),
-            conf=self.conf_threshold,
-            imgsz=640,
-            verbose=False,
-        )
+        kwargs = {
+            "source": str(image_path),
+            "conf": self.conf_threshold,
+            "imgsz": 640,
+            "verbose": False,
+        }
+        if self.device != "auto":
+            kwargs["device"] = self.device
+        results = self.model.predict(**kwargs)
         detections: List[TrashDetection] = []
         if not results:
             return detections
@@ -84,9 +93,12 @@ class TrashDetectorYOLO26:
         )
         return str(train_res.save_dir)
 
-    def export_for_edge(self, fmt: str = "onnx") -> str:
-        """Экспорт в ONNX (opset=19 для последующей конвертации в .rknn на RK3576 NPU)."""
-        exported = self.model.export(format=fmt, opset=19, simplify=True)
+    def export_for_edge(self, fmt: str = "openvino", int8: bool = True) -> str:
+        """Экспорт в OpenVINO INT8 (для Intel NPU) или ONNX (opset=19)."""
+        if fmt == "openvino":
+            exported = self.model.export(format="openvino", int8=int8)
+        else:
+            exported = self.model.export(format=fmt, opset=19, simplify=True)
         return str(exported)
 
 
@@ -95,7 +107,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_pred = sub.add_parser("predict", help="Инференс на одном фото")
-    p_pred.add_argument("--weights", default="yolo26x.pt")
+    p_pred.add_argument("--weights", default="yolo26x_int8_openvino_model")
+    p_pred.add_argument("--device", default="auto", help="Например: intel:npu, cpu, 0")
     p_pred.add_argument("--source", required=True)
     p_pred.add_argument("--conf", type=float, default=0.30)
 
@@ -104,11 +117,14 @@ def main() -> None:
     p_train.add_argument("--data", required=True)
     p_train.add_argument("--epochs", type=int, default=50)
 
-    p_exp = sub.add_parser("export", help="Экспорт в ONNX / TensorRT")
+    p_exp = sub.add_parser("export", help="Экспорт в OpenVINO INT8 (Intel NPU) или ONNX")
     p_exp.add_argument("--weights", default="yolo26x.pt")
+    p_exp.add_argument("--format", default="openvino", choices=("openvino", "onnx"))
+    p_exp.add_argument("--no-int8", action="store_true")
 
     args = parser.parse_args()
-    detector = TrashDetectorYOLO26(args.weights)
+    device = getattr(args, "device", "auto")
+    detector = TrashDetectorYOLO26(args.weights, device=device)
 
     if args.cmd == "predict":
         dets = detector.predict_image(args.source)
@@ -118,8 +134,8 @@ def main() -> None:
         out = detector.train_custom(args.data, epochs=args.epochs)
         print(f"[OK] Обучение завершено: {out}")
     elif args.cmd == "export":
-        path = detector.export_for_edge("onnx")
-        print(f"[OK] Экспортировано в ONNX (готово для rknn-toolkit2): {path}")
+        path = detector.export_for_edge(args.format, int8=not args.no_int8)
+        print(f"[OK] Экспортировано ({args.format}): {path}")
 
 
 if __name__ == "__main__":
