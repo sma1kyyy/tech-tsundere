@@ -365,9 +365,9 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div class="row">
             <button class="btn green big" id="startBtn" onclick="startZoneMission()">▶ СТАРТ ПОЛЁТА ПО ЗОНАМ</button>
-            <button class="btn red big" id="stopBtn" onclick="emergencyStop()">⏹ СТОП / ПОСАДКА</button>
+            <button class="btn red big" id="stopBtn" onclick="emergencyStop()">⏹ МЯГКАЯ ПОСАДКА (СТОП)</button>
           </div>
-          <div style="margin-top:8px;font-size:12px;color:var(--muted);" id="missionStatus">Миссия: ожидание команды</div>
+          <div style="margin-top:8px;font-size:12px;color:var(--muted);" id="missionStatus">Миссия: ожидание команды (посадка всегда мягкая: снижение до 0.55 м → LAND)</div>
         </div>
 
         <!-- Camera Gimbal Control -->
@@ -399,8 +399,8 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div class="zone-grid" id="zoneGrid"></div>
           <div class="row" style="margin-top:8px;">
-            <label>Высота Z (м, ≤ 2.1)<input type="number" id="altInput" value="1.6" min="0.9" max="2.1" step="0.1" style="width:95px;"></label>
-            <label>Пауза в зоне (сек)<input type="number" id="hoverInput" value="2.0" min="0.5" max="5.0" step="0.5" style="width:95px;"></label>
+            <label>Высота Z (м, ≤ 2.0)<input type="number" id="altInput" value="1.3" min="0.9" max="2.0" step="0.1" style="width:95px;"></label>
+            <label>Пауза в зоне (сек)<input type="number" id="hoverInput" value="2.5" min="0.8" max="5.0" step="0.5" style="width:95px;"></label>
           </div>
           <div class="log-box" id="droneLogs">Ожидание подключения к бортовому агенту...</div>
         </div>
@@ -440,11 +440,11 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 const ZONES = [
-  {id: 'NW', name: 'СЗ', x: -0.68, y:  0.68}, {id: 'N', name: 'Север', x: 0.00, y:  0.68}, {id: 'NE', name: 'СВ', x: 0.68, y:  0.68},
-  {id: 'W',  name: 'Запад', x: -0.68, y: 0.00}, {id: 'C', name: 'Центр', x: 0.00, y: 0.00}, {id: 'E', name: 'Восток', x: 0.68, y: 0.00},
-  {id: 'SW', name: 'ЮЗ', x: -0.68, y: -0.68}, {id: 'S', name: 'Юг',    x: 0.00, y: -0.68}, {id: 'SE', name: 'ЮВ', x: 0.68, y: -0.68},
+  {id: 'NW', name: 'СЗ', x: -0.55, y:  0.55}, {id: 'N', name: 'Север', x: 0.00, y:  0.55}, {id: 'NE', name: 'СВ', x: 0.55, y:  0.55},
+  {id: 'W',  name: 'Запад', x: -0.55, y: 0.00}, {id: 'C', name: 'Центр', x: 0.00, y: 0.00}, {id: 'E', name: 'Восток', x: 0.55, y: 0.00},
+  {id: 'SW', name: 'ЮЗ', x: -0.55, y: -0.55}, {id: 'S', name: 'Юг',    x: 0.00, y: -0.55}, {id: 'SE', name: 'ЮВ', x: 0.55, y: -0.55},
 ];
-let SELECTED_ZONES = ['C', 'SW', 'SE', 'NE', 'NW'];
+let SELECTED_ZONES = ['C'];
 let WIFI_CACHE = [];
 let ACTIVE_ZONE_NAME = '';
 let ARCHIVE_RUN = null;

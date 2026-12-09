@@ -30,9 +30,12 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-MAX_XY_GUARD_M = 1.05
-MAX_Z_GUARD_M = 2.25
-MIN_TAKEOFF_BATTERY_V = 7.45
+MAX_XY_GUARD_M = 1.00
+MAX_Z_GUARD_M = 2.20
+MIN_TAKEOFF_BATTERY_V = 7.50
+SOFT_LAND_STAGE_Z_M = 0.55
+SOFT_LAND_SPEED_MPS = 0.25
+CRUISE_SPEED_MPS = 0.25
 OUTBOX = Path.home() / "workspace" / "pioneer_kit" / "outbox"
 
 
@@ -79,6 +82,10 @@ class DroneAgent:
 
         self.emergency = threading.Event()
         self.stop_event = threading.Event()
+        self._shock_event = threading.Event()
+        self._force_immediate_land = threading.Event()
+        self._land_lock = threading.Lock()
+        self._landing_active = False
         for ev in (Event.LOW_VOLTAGE1, Event.LOW_VOLTAGE2, Event.LOW_CHARGE, Event.SHOCK):
             self.drone.subscribe(self._on_autopilot_event, ev)
 
@@ -127,8 +134,11 @@ class DroneAgent:
         self.logs.append(line)
         print(line, flush=True)
 
-    def _on_autopilot_event(self, *_args: Any, **_kwargs: Any) -> None:
-        self.log("АВАРИЙНОЕ СОБЫТИЕ АВТОПИЛОТА! Запрашиваю посадку.")
+    def _on_autopilot_event(self, *args: Any, **kwargs: Any) -> None:
+        ev_str = " ".join(str(a) for a in args)
+        if "SHOCK" in ev_str or "LOW_VOLTAGE2" in ev_str:
+            self._shock_event.set()
+        self.log(f"СОБЫТИЕ АВТОПИЛОТА ({ev_str or 'alert'})! Выполняю безопасную посадку.")
         self.emergency.set()
         self.stop_event.set()
 
@@ -255,17 +265,131 @@ class DroneAgent:
             "zones_total": self.zones_total,
             "last_error": self.last_error,
             "last_run_id": self.last_run_id,
+            "soft_land": True,
+            "agent_version": "soft-land-v2",
             "logs": list(self.logs),
         }
 
+    def _soft_land(self, reason: str = "Штатная посадка") -> str:
+        """
+        Двухступенчатая мягкая посадка (никогда не вызывает disarm в воздухе!):
+        1) Гасим горизонтальную скорость и плавно снижаемся по позиции до 0.55 м (0.25 м/с).
+        2) Стабилизируемся 0.7 с над полом по оптическому потоку и лазерному дальномеру.
+        3) Даём штатную команду land() с высоты 0.55 м и ждём ON_LAND.
+        """
+        with self._land_lock:
+            self._landing_active = True
+            self.mission_stage = "soft_landing"
+            try:
+                st = enum_name(self.drone.get_fly_state())
+                if st == "ON_LAND":
+                    self.log("Дрон уже на земле (ON_LAND).")
+                    return "Already ON_LAND"
+                if st == "ARMED":
+                    self.drone.disarm()
+                    self.log("Моторы сняты с арма на земле (DISARM).")
+                    return "DISARM on ground"
+
+                self.set_led(1.0, 0.55, 0.0)
+                self.log(f"Мягкая посадка ({reason})...")
+
+                # Шаг 1–2: плавное снижение до 0.55 м, если навигация исправна и нет удара/повторного СТОП
+                nav = enum_name(self.drone.get_nav_status_lps())
+                pos = finite_tuple(self.drone.get_local_position_lps(), 3)
+                ground_z = self.home[2] if self.home is not None else 0.03
+                if (
+                    nav == "OK"
+                    and pos is not None
+                    and not self._shock_event.is_set()
+                    and not self._force_immediate_land.is_set()
+                ):
+                    cur_x, cur_y, cur_z = pos
+                    dist_m = self.drone.get_dist_sensor_data()
+                    height_m = (
+                        float(dist_m)
+                        if (dist_m is not None and math.isfinite(float(dist_m)) and 0.05 < float(dist_m) < 3.5)
+                        else max(0.0, cur_z - ground_z)
+                    )
+                    if height_m > SOFT_LAND_STAGE_Z_M + 0.15:
+                        # Сначала гасим инерцию по XY на текущей высоте (0.6 с)
+                        self.drone.go_to_local_point(cur_x, cur_y, cur_z, yaw=self.yaw0, time=1)
+                        t_brake = time.monotonic() + 0.65
+                        while time.monotonic() < t_brake and not self._force_immediate_land.is_set():
+                            if enum_name(self.drone.get_fly_state()) != "IN_SKY":
+                                break
+                            time.sleep(0.08)
+
+                        # Теперь плавно снижаемся до 0.55 м со скоростью ~0.25 м/с
+                        pos2 = finite_tuple(self.drone.get_local_position_lps(), 3) or (cur_x, cur_y, cur_z)
+                        target_z = min(pos2[2], ground_z + SOFT_LAND_STAGE_Z_M)
+                        drop_m = max(0.1, pos2[2] - target_z)
+                        desc_s = max(2, min(7, math.ceil(drop_m / SOFT_LAND_SPEED_MPS)))
+                        self.log(f"Ступень 1: плавное снижение с {height_m:.2f} м до {SOFT_LAND_STAGE_Z_M:.2f} м ({desc_s} с)...")
+                        self.drone.go_to_local_point(pos2[0], pos2[1], target_z, yaw=self.yaw0, time=int(desc_s))
+
+                        t_end = time.monotonic() + desc_s + 2.0
+                        while time.monotonic() < t_end and not self._force_immediate_land.is_set():
+                            if enum_name(self.drone.get_fly_state()) != "IN_SKY":
+                                break
+                            if enum_name(self.drone.get_nav_status_lps()) != "OK":
+                                self.log("Навигация ослабла — перехожу сразу к финальной посадке land().")
+                                break
+                            p_now = finite_tuple(self.drone.get_local_position_lps(), 3)
+                            d_now = self.drone.get_dist_sensor_data()
+                            h_now = (
+                                float(d_now)
+                                if (d_now is not None and math.isfinite(float(d_now)) and 0.05 < float(d_now) < 3.5)
+                                else ((p_now[2] - ground_z) if p_now else 9.9)
+                            )
+                            if h_now <= SOFT_LAND_STAGE_Z_M + 0.12:
+                                break
+                            time.sleep(0.10)
+
+                        # Короткая стабилизация перед касанием пола
+                        if not self._force_immediate_land.is_set() and enum_name(self.drone.get_fly_state()) == "IN_SKY":
+                            self.log("Ступень 2: выравнивание над полом (0.7 с)...")
+                            t_hold = time.monotonic() + 0.7
+                            while time.monotonic() < t_hold and not self._force_immediate_land.is_set():
+                                if enum_name(self.drone.get_fly_state()) != "IN_SKY":
+                                    break
+                                time.sleep(0.08)
+
+                # Шаг 3: финальное мягкое приземление штатным land()
+                if enum_name(self.drone.get_fly_state()) == "IN_SKY":
+                    self.log("Ступень 3: финальное мягкое приземление (LAND)...")
+                    self._send_nowait(self.drone.land)
+                    end_t = time.monotonic() + 18.0
+                    while time.monotonic() < end_t:
+                        if enum_name(self.drone.get_fly_state()) == "ON_LAND":
+                            self.log("Мягкая посадка завершена (ON_LAND) ✓")
+                            return "Soft landed (ON_LAND)"
+                        time.sleep(0.15)
+                    self.log("Ожидание ON_LAND истекло (команда LAND уже активна).")
+                    return "LAND sent"
+                return f"Final state: {enum_name(self.drone.get_fly_state())}"
+            finally:
+                self._landing_active = False
+                self._force_immediate_land.clear()
+                self.set_led(0.0, 1.0, 0.0)
+                if self.mission_stage == "soft_landing":
+                    self.mission_stage = "idle"
+
     def stop_and_land(self) -> str:
-        self.log("КОМАНДА СТОП / ПОСАДКА!")
         self.stop_event.set()
         st = enum_name(self.drone.get_fly_state())
+        if self._landing_active:
+            self.log("Повторный СТОП во время снижения -> ускоренный LAND (без отключения моторов в воздухе).")
+            self._force_immediate_land.set()
+            if st == "IN_SKY":
+                self._send_nowait(self.drone.land)
+            return "Immediate LAND sent"
+        self.log("КОМАНДА СТОП -> запускаю мягкую посадку!")
+        if self.mission_active:
+            # _run_mission_worker немедленно выйдет из цикла (<=0.1с) и вызовет _soft_land()
+            return "Soft landing triggered"
         if st == "IN_SKY":
-            self._send_nowait(self.drone.land)
-            self.set_led(1.0, 0.2, 0.0)
-            return "LAND sent"
+            threading.Thread(target=self._soft_land, args=("Ручной СТОП",), daemon=True).start()
+            return "Soft landing started"
         if st == "ARMED":
             self.drone.disarm()
             return "DISARM sent"
@@ -278,17 +402,19 @@ class DroneAgent:
                 raise RuntimeError("Миссия уже выполняется! Сначала нажмите СТОП.")
             if not zones:
                 raise ValueError("Выберите хотя бы одну зону для облёта.")
-            alt = max(0.8, min(2.15, float(altitude_m)))
-            hover = max(0.5, min(6.0, float(hover_s)))
-            # Валидация всех зон внутри безопасного квадрата клетки
+            alt = max(0.85, min(2.05, float(altitude_m)))
+            hover = max(0.8, min(6.0, float(hover_s)))
+            # Валидация всех зон внутри безопасного квадрата клетки (запас до сетки >= 0.8 м)
             clean_zones = []
             for z in zones:
-                zx = max(-0.80, min(0.80, float(z["x"])))
-                zy = max(-0.80, min(0.80, float(z["y"])))
+                zx = max(-0.70, min(0.70, float(z["x"])))
+                zy = max(-0.70, min(0.70, float(z["y"])))
                 clean_zones.append({"name": str(z.get("name", f"({zx:+.2f},{zy:+.2f})")), "x": zx, "y": zy})
 
             self.emergency.clear()
             self.stop_event.clear()
+            self._shock_event.clear()
+            self._force_immediate_land.clear()
             self.last_error = ""
             self.home = None
             self.mission_active = True
@@ -386,7 +512,7 @@ class DroneAgent:
                 tx, ty, tz = self.home[0] + zx, self.home[1] + zy, self.home[2] + altitude_m
                 cur = self._check_safe(airborne=True)
                 dist = math.dist(cur, (tx, ty, tz))
-                travel_s = max(2, min(6, math.ceil(dist / 0.30)))
+                travel_s = max(3, min(7, math.ceil(dist / CRUISE_SPEED_MPS)))
                 self.set_led(0.2, 0.5, 1.0)
                 self.log(f"Зона {idx}/{len(zones)} [{zname}] -> ({zx:+.2f}, {zy:+.2f}, {altitude_m:.2f}) [{travel_s}s]")
                 self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(travel_s))
@@ -423,21 +549,23 @@ class DroneAgent:
                     self.log(f"Снимок {fname} в зоне [{zname}] сохранён")
                 self.zones_done = idx
 
-            # Возврат в центр (0, 0) перед посадкой
+            # Плавный возврат в центр (0, 0) перед мягкой посадкой
             self.mission_stage = "return_center"
             self.current_zone = "Возврат в центр"
             self.set_led(1.0, 0.8, 0.0)
-            tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.3)
-            self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=3)
-            t_end = time.monotonic() + 5.0
+            cur = self._check_safe(airborne=True)
+            tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.15)
+            ret_s = max(3, min(6, math.ceil(math.dist(cur, (tx, ty, tz)) / CRUISE_SPEED_MPS)))
+            self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(ret_s))
+            t_end = time.monotonic() + ret_s + 2.5
             while time.monotonic() < t_end:
                 p = self._check_safe(airborne=True)
-                if math.dist(p, (tx, ty, tz)) <= 0.18:
+                if math.dist(p, (tx, ty, tz)) <= 0.16:
                     break
                 time.sleep(0.10)
 
             self.mission_stage = "complete"
-            self.log("Все зоны облетены! Выполняю посадку...")
+            self.log("Все зоны облетены! Начинаю двухступенчатую мягкую посадку...")
 
         except InterruptedError as exc:
             self.last_error = str(exc)
@@ -462,21 +590,13 @@ class DroneAgent:
             try:
                 st = enum_name(self.drone.get_fly_state())
                 if took_off or st == "IN_SKY":
-                    self.mission_stage = "landing"
-                    self.set_led(1.0, 0.4, 0.0)
-                    self._send_nowait(self.drone.land)
-                    end_t = time.monotonic() + 15.0
-                    while time.monotonic() < end_t:
-                        if enum_name(self.drone.get_fly_state()) == "ON_LAND":
-                            self.log("Посадка ON_LAND подтверждена!")
-                            break
-                        time.sleep(0.20)
+                    self._soft_land(reason=self.mission_stage or "Завершение миссии")
                 elif st == "ARMED":
                     self.drone.disarm()
             finally:
                 self.set_led(0.0, 1.0, 0.0)
                 self.mission_active = False
-                if self.mission_stage == "landing":
+                if self.mission_stage in ("landing", "soft_landing"):
                     self.mission_stage = "idle"
 
     def close(self) -> None:

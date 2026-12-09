@@ -279,8 +279,10 @@ class DroneBridge:
                 return {"ok": False, "error": f"Дрон {self.host} не отвечает на ping. Проверьте Wi-Fi подключение."}
 
             if self.is_agent_alive():
-                self.ensure_vision_running()
-                return {"ok": True, "already_running": True, "host": self.host, "status": self.agent_get_json("/status")}
+                cur_st = self.agent_get_json("/status")
+                if cur_st.get("agent_version") == "soft-land-v2":
+                    self.ensure_vision_running()
+                    return {"ok": True, "already_running": True, "host": self.host, "status": cur_st}
 
             # Копируем свежий drone_agent.py на дрон и запускаем через expect (держим SSH открытым!)
             agent_src = ROOT / "pioneer_kit" / "drone_agent.py"
