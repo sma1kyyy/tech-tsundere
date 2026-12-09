@@ -1,154 +1,201 @@
 """
-Картографический движок: проекция детекций в локальные метры (X, Y),
-пространственная дедупликация (Spatial NMS) и генерация карты с иконками-кропами мусора.
+Геометрия камеры и картографирование: пиксель -> координаты комнаты (X, Y) в метрах,
+пространственная дедупликация (Spatial NMS) и экспорт GeoJSON.
 Команда «Цундере» — кейс «Обнаружение и картографирование мусора» (tech-tsundere).
+
+Модель камеры (pinhole, без учёта дисторсии):
+- Камера на высоте h над полом, наклонена вниз на угол pitch (gimbal -80° -> pitch 80°;
+  -90° = строго в надир). Верх кадра смотрит «вперёд» по курсу дрона.
+- Луч через пиксель (u, v) пересекается с плоскостью пола:
+      a = (u - cx) / fx,  b = (v - cy) / fy
+      t = h / (b*cos(p) + sin(p))
+      вперёд  = t * (cos(p) - b*sin(p))
+      вправо  = t * a
+- Оси дрона переводятся в оси комнаты углом forward_deg — направление «вперёд»
+  камеры, отсчитанное против часовой стрелки от оси +X комнаты.
+  По умолчанию forward_deg = 90: «вправо по кадру» = +X, «вверх по кадру» = +Y.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
-class RawDetectionRecord:
-    frame_id: int
-    frame_x_m: float
-    frame_y_m: float
-    frame_z_m: float
-    yaw_deg: float
+class CameraModel:
+    width: int
+    height: int
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    gimbal_deg: float = -80.0
+    forward_deg: float = 90.0
+    dist_coeffs: Tuple[float, ...] = ()
+
+    @classmethod
+    def from_fov(cls, width: int, height: int, fov_h_deg: float = 70.0,
+                 gimbal_deg: float = -80.0, forward_deg: float = 90.0) -> "CameraModel":
+        fx = width / (2.0 * math.tan(math.radians(fov_h_deg / 2.0)))
+        return cls(width, height, fx, fx, width / 2.0, height / 2.0, gimbal_deg, forward_deg)
+
+    @classmethod
+    def from_profile(cls, profile_path: Path, width: int, height: int,
+                     gimbal_deg: float = -80.0, forward_deg: float = 90.0) -> "CameraModel":
+        """Загружает camera_profile.json (camera_calib.py) и масштабирует под реальный размер кадра."""
+        p = json.loads(Path(profile_path).read_text(encoding="utf-8"))
+        sx = width / float(p["image_width"])
+        sy = height / float(p["image_height"])
+        dist = tuple(float(v) for v in (p.get("dist_coeffs") or ()))
+        return cls(width, height, p["fx"] * sx, p["fy"] * sy, p["cx"] * sx, p["cy"] * sy,
+                   gimbal_deg, forward_deg, dist)
+
+    @property
+    def pitch_rad(self) -> float:
+        pitch = min(90.0, max(10.0, abs(self.gimbal_deg)))
+        return math.radians(pitch)
+
+    def _normalized_ray(self, u: float, v: float) -> Tuple[float, float]:
+        if self.dist_coeffs and any(abs(c) > 1e-12 for c in self.dist_coeffs):
+            import cv2
+            import numpy as np
+
+            mtx = np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+            dist = np.array(self.dist_coeffs, dtype=np.float64)
+            pts = np.array([[[float(u), float(v)]]], dtype=np.float64)
+            undist = cv2.undistortPoints(pts, mtx, dist)
+            return float(undist[0, 0, 0]), float(undist[0, 0, 1])
+        return (u - self.cx) / self.fx, (v - self.cy) / self.fy
+
+    def pixel_to_offset(self, u: float, v: float, altitude_m: float) -> Optional[Tuple[float, float]]:
+        """Смещение точки пола (вперёд, вправо) в метрах относительно точки под камерой."""
+        a, b = self._normalized_ray(u, v)
+        p = self.pitch_rad
+        denom = b * math.cos(p) + math.sin(p)
+        if denom <= 1e-6:
+            return None  # Луч выше горизонта — не пересекает пол.
+        t = altitude_m / denom
+        return t * (math.cos(p) - b * math.sin(p)), t * a
+
+    def offset_to_room(self, forward_m: float, right_m: float) -> Tuple[float, float]:
+        phi = math.radians(self.forward_deg)
+        x = forward_m * math.cos(phi) + right_m * math.sin(phi)
+        y = forward_m * math.sin(phi) - right_m * math.cos(phi)
+        return x, y
+
+    def pixel_to_room(self, u: float, v: float, drone_x_m: float, drone_y_m: float,
+                      altitude_m: float) -> Optional[Tuple[float, float]]:
+        off = self.pixel_to_offset(u, v, altitude_m)
+        if off is None:
+            return None
+        dx, dy = self.offset_to_room(*off)
+        return round(drone_x_m + dx, 3), round(drone_y_m + dy, 3)
+
+    def gsd_m_per_px(self, altitude_m: float) -> float:
+        """Размер пикселя на полу в центре кадра (м/пикс)."""
+        return altitude_m / (self.fx * math.sin(self.pitch_rad))
+
+
+@dataclass
+class Observation:
+    """Одна детекция в одном кадре, уже переведённая в координаты комнаты."""
     class_name: str
     confidence: float
-    bbox_xyxy: List[float]
-    image_width: int
-    image_height: int
+    x_m: float
+    y_m: float
+    source: str                  # Имя кадра / mosaic.jpg
+    bbox_px: List[int]
+    quality: float               # Уверенность с поправкой на удалённость от центра кадра
     crop_path: str = ""
 
 
 @dataclass
 class MappedTrashItem:
-    item_id: int
+    id: int
     class_name: str
     x_m: float
     y_m: float
     confidence: float
     observations: int
-    best_crop_path: str
+    source: str
+    bbox_px: List[int]
+    crop_icon: str
+    sources: List[str] = field(default_factory=list)
 
 
-def pixel_to_world_xy(
-    u_px: float,
-    v_px: float,
-    img_w: int,
-    img_h: int,
-    drone_x_m: float,
-    drone_y_m: float,
-    altitude_m: float,
-    yaw_deg: float,
-    fov_h_deg: float = 70.0,
-) -> Tuple[float, float]:
-    """Переводит пиксель (u, v) надирного кадра в глобальные координаты полигона (X, Y) в метрах."""
-    fx = img_w / (2.0 * math.tan(math.radians(fov_h_deg / 2.0)))
-    dx_cam = ((u_px - img_w / 2.0) / fx) * altitude_m
-    dy_cam = -((v_px - img_h / 2.0) / fx) * altitude_m
-
-    rad = math.radians(yaw_deg)
-    cos_a, sin_a = math.cos(rad), math.sin(rad)
-    world_x = drone_x_m + dx_cam * cos_a - dy_cam * sin_a
-    world_y = drone_y_m + dx_cam * sin_a + dy_cam * cos_a
-    return round(world_x, 3), round(world_y, 3)
+def center_quality(confidence: float, u: float, v: float, width: int, height: int) -> float:
+    """Чем ближе объект к центру кадра, тем меньше искажения — такой кроп лучше для иконки."""
+    d = math.hypot((u - width / 2.0) / (width / 2.0), (v - height / 2.0) / (height / 2.0))
+    return confidence * (1.0 - 0.25 * min(d, 1.0))
 
 
-def spatial_deduplicate(
-    records: List[RawDetectionRecord],
-    merge_radius_m: float = 0.25,
-    fov_h_deg: float = 70.0,
-) -> List[MappedTrashItem]:
+def spatial_deduplicate(observations: Sequence[Observation],
+                        merge_radius_m: float = 0.25) -> List[MappedTrashItem]:
     """
-    Объединяет повторные детекции одного и того же объекта на перекрывающихся кадрах.
-    Для каждого кластера усредняет (X, Y) и выбирает кроп с максимальной уверенностью
-    и минимальным удалением от центра кадра (наименьшая дисторсия).
+    Объединяет повторные детекции одного объекта с перекрывающихся кадров.
+    Детекции одного класса ближе merge_radius_m сливаются в одну запись; координаты
+    усредняются с весом quality, иконкой становится кроп с максимальным quality.
     """
-    projected = []
-    for rec in records:
-        x1, y1, x2, y2 = rec.bbox_xyxy
-        u_c = (x1 + x2) / 2.0
-        v_c = (y1 + y2) / 2.0
-        wx, wy = pixel_to_world_xy(
-            u_c, v_c,
-            rec.image_width, rec.image_height,
-            rec.frame_x_m, rec.frame_y_m, rec.frame_z_m,
-            rec.yaw_deg, fov_h_deg,
-        )
-        # Штраф за близость к краю кадра (0 в центре, 1 в углу)
-        dist_from_center = math.hypot(
-            (u_c - rec.image_width / 2.0) / (rec.image_width / 2.0),
-            (v_c - rec.image_height / 2.0) / (rec.image_height / 2.0),
-        )
-        quality_score = rec.confidence * (1.0 - 0.25 * min(dist_from_center, 1.0))
-        projected.append((rec, wx, wy, quality_score))
-
-    clusters: List[List[Tuple[RawDetectionRecord, float, float, float]]] = []
-    for entry in sorted(projected, key=lambda item: item[3], reverse=True):
-        rec, wx, wy, _ = entry
-        matched = False
+    clusters: List[List[Observation]] = []
+    for obs in sorted(observations, key=lambda o: o.quality, reverse=True):
         for cluster in clusters:
-            c_rec = cluster[0][0]
-            cx = sum(p[1] for p in cluster) / len(cluster)
-            cy = sum(p[2] for p in cluster) / len(cluster)
-            if c_rec.class_name == rec.class_name and math.hypot(wx - cx, wy - cy) <= merge_radius_m:
-                cluster.append(entry)
-                matched = True
+            if cluster[0].class_name != obs.class_name:
+                continue
+            w = sum(o.quality for o in cluster)
+            cx = sum(o.x_m * o.quality for o in cluster) / w
+            cy = sum(o.y_m * o.quality for o in cluster) / w
+            if math.hypot(obs.x_m - cx, obs.y_m - cy) <= merge_radius_m:
+                cluster.append(obs)
                 break
-        if not matched:
-            clusters.append([entry])
+        else:
+            clusters.append([obs])
 
-    mapped: List[MappedTrashItem] = []
+    items: List[MappedTrashItem] = []
     for idx, cluster in enumerate(clusters, start=1):
-        avg_x = round(sum(p[1] for p in cluster) / len(cluster), 3)
-        avg_y = round(sum(p[2] for p in cluster) / len(cluster), 3)
-        best = max(cluster, key=lambda p: p[3])
-        mapped.append(
-            MappedTrashItem(
-                item_id=idx,
-                class_name=best[0].class_name,
-                x_m=avg_x,
-                y_m=avg_y,
-                confidence=round(best[0].confidence, 3),
-                observations=len(cluster),
-                best_crop_path=best[0].crop_path,
-            )
-        )
-    return mapped
+        w = sum(o.quality for o in cluster) or 1.0
+        best = cluster[0]
+        items.append(MappedTrashItem(
+            id=idx,
+            class_name=best.class_name,
+            x_m=round(sum(o.x_m * o.quality for o in cluster) / w, 3),
+            y_m=round(sum(o.y_m * o.quality for o in cluster) / w, 3),
+            confidence=round(max(o.confidence for o in cluster), 4),
+            observations=len(cluster),
+            source=best.source,
+            bbox_px=best.bbox_px,
+            crop_icon=best.crop_path,
+            sources=sorted({o.source for o in cluster}),
+        ))
+    return items
 
 
-def export_map_report(items: List[MappedTrashItem], out_path: Path) -> Dict:
-    """Сохраняет итоговый реестр находок в JSON + GeoJSON-совместимом формате."""
-    payload = {
-        "project": "tech-tsundere (Команда Цундере)",
-        "total_unique_objects": len(items),
-        "items": [asdict(i) for i in items],
-        "geojson": {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "geometry": {"type": "Point", "coordinates": [i.x_m, i.y_m]},
-                    "properties": {
-                        "id": i.item_id,
-                        "class": i.class_name,
-                        "confidence": i.confidence,
-                        "observations": i.observations,
-                        "icon_crop": i.best_crop_path,
-                    },
-                }
-                for i in items
-            ],
-        },
+def geojson(items: Sequence[MappedTrashItem]) -> Dict:
+    """Локальная система координат комнаты в метрах (не WGS84)."""
+    return {
+        "type": "FeatureCollection",
+        "crs_note": "local room frame, meters, origin = launch point",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [i.x_m, i.y_m]},
+                "properties": {
+                    "id": i.id, "class": i.class_name, "confidence": i.confidence,
+                    "observations": i.observations, "icon_crop": i.crop_icon,
+                },
+            }
+            for i in items
+        ],
     }
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return payload
+
+
+def items_to_dicts(items: Sequence[MappedTrashItem]) -> List[Dict]:
+    out = []
+    for i in items:
+        d = asdict(i)
+        d["coords_room_m"] = {"x": i.x_m, "y": i.y_m}
+        out.append(d)
+    return out

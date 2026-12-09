@@ -160,7 +160,20 @@ def start_stitch(directory):
                                 stdout=output, stderr=subprocess.STDOUT)
 
 
-def watch(url, destination, once):
+def start_detect(directory, detect_cfg, mode="auto"):
+    script = Path(__file__).resolve().parent.parent / "ground_station" / "vision" / "detect_mosaic.py"
+    if not script.is_file():
+        return None
+    cmd = [sys.executable, "-u", str(script), str(directory.resolve()), "--mode", mode,
+           "--weights", detect_cfg["weights"], "--device", detect_cfg["device"]]
+    if detect_cfg.get("camera_profile"):
+        cmd.extend(["--camera-profile", str(detect_cfg["camera_profile"])])
+    log = directory / "detect.log"
+    with log.open("wb") as output:
+        return subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT)
+
+
+def watch(url, destination, once, detect_cfg=None):
     connected = None
     last_sample = None
     last_sample_received = -float("inf")
@@ -168,21 +181,40 @@ def watch(url, destination, once):
     last_stage = None
     verified = {}
     jobs = {}
+    detect_jobs = {}
     blocked = set()
 
     def on_capture_complete(directory):
         if directory in jobs or (directory / "mosaic.jpg").is_file():
+            if (detect_cfg and directory not in detect_jobs
+                    and not (directory / "detections.json").is_file()
+                    and (directory / "mosaic.jpg").is_file()):
+                proc = start_detect(directory, detect_cfg, mode="auto")
+                if proc is not None:
+                    detect_jobs[directory] = proc
+                    print(f"Detecting trash (YOLO26x) in {directory.name}", flush=True)
             return
         jobs[directory] = start_stitch(directory)
         print(f"Stitching {directory.name}", flush=True)
 
     while True:
         try:
-            for directory, process in jobs.items():
+            for directory, process in list(jobs.items()):
                 if process is not None and (status := process.poll()) is not None:
                     result = directory / ("mosaic.jpg" if status == 0 else "stitch.log")
                     print(f"{'Mosaic saved' if status == 0 else 'Stitching failed'}: {result}", flush=True)
                     jobs[directory] = None
+                    if detect_cfg and directory not in detect_jobs:
+                        fallback_mode = "mosaic" if status == 0 else "frames"
+                        proc = start_detect(directory, detect_cfg, mode=fallback_mode)
+                        if proc is not None:
+                            detect_jobs[directory] = proc
+                            print(f"Detecting trash ({fallback_mode}) in {directory.name}", flush=True)
+            for directory, process in list(detect_jobs.items()):
+                if process is not None and (status := process.poll()) is not None:
+                    result = directory / ("detections.json" if status == 0 else "detect.log")
+                    print(f"{'Detections saved' if status == 0 else 'Detection failed'}: {result}", flush=True)
+                    detect_jobs[directory] = None
             manifest = download_once(url, destination, verified, on_capture_complete, blocked)
             if connected is not True:
                 print("Connected to onboard outbox", flush=True)
@@ -231,12 +263,21 @@ if __name__ == "__main__":
     client.add_argument("--url", default="http://10.42.0.1:8765")
     client.add_argument("--dest", type=Path, default=Path("received"))
     client.add_argument("--once", action="store_true")
+    client.add_argument("--detect", action="store_true",
+                        help="Автоматически запускать detect_mosaic.py (YOLO26x) после сшивки")
+    client.add_argument("--weights", default="yolo26x.pt", help="Веса YOLO26x для --detect")
+    client.add_argument("--device", default="auto", help="Устройство для --detect (intel:npu, cpu, 0)")
+    client.add_argument("--camera-profile", type=Path, help="camera_profile.json для --detect")
     args = parser.parse_args()
     try:
         if args.command == "serve":
             serve(args.root, args.bind, args.port)
         else:
-            watch(args.url.rstrip("/"), args.dest, args.once)
+            detect_cfg = (
+                {"weights": args.weights, "device": args.device, "camera_profile": args.camera_profile}
+                if args.detect else None
+            )
+            watch(args.url.rstrip("/"), args.dest, args.once, detect_cfg)
     except KeyboardInterrupt:
         pass
 

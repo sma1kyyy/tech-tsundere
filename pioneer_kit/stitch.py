@@ -83,7 +83,13 @@ def align(images):
     return [transforms[i] for i in range(len(images))]
 
 
-def mosaic(images):
+def mosaic(images, info=None):
+    """Return the blended mosaic. If info is a dict, it receives the pixel offset of
+    frame 0 inside the mosaic (mosaic = frame-0 pixel plane shifted by offset_px)."""
+    height0, width0 = images[0].shape[:2]
+    if info is not None:
+        info.update({"reference_frame": 0, "frame_size_px": [width0, height0],
+                     "offset_px": [0, 0], "frames": len(images)})
     if len(images) == 1:
         return images[0]
     transforms = align(images)
@@ -95,6 +101,9 @@ def mosaic(images):
     if width * height > 12_000_000:
         raise ValueError("Projected mosaic is too large")
     offset = np.float64([[1, 0, -lo[0]], [0, 1, -lo[1]], [0, 0, 1]])
+    if info is not None:
+        info["offset_px"] = [int(-lo[0]), int(-lo[1])]
+        info["mosaic_size_px"] = [width, height]
     total = np.zeros((height, width, 3), dtype=np.float32)
     weights = np.zeros((height, width), dtype=np.float32)
     for image, matrix in zip(images, transforms):
@@ -121,13 +130,17 @@ def main():
         images = [cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR) for path in paths]
         if any(image is None for image in images):
             raise ValueError("A captured JPEG could not be decoded")
-        ok, encoded = cv2.imencode(".jpg", mosaic(images), [cv2.IMWRITE_JPEG_QUALITY, 95])
+        info = {}
+        ok, encoded = cv2.imencode(".jpg", mosaic(images, info), [cv2.IMWRITE_JPEG_QUALITY, 95])
         if not ok:
             raise ValueError("Could not encode the mosaic")
         result = args.run / "mosaic.jpg"
         partial = result.with_suffix(".tmp")
         partial.write_bytes(encoded.tobytes())
         partial.replace(result)
+        # Geometry sidecar for ground_station/vision/detect_mosaic.py (pixel -> room metres).
+        info["reference_target_room_m"] = manifest["frames"][0].get("target_room_m")
+        (args.run / "mosaic.json").write_text(json.dumps(info), encoding="utf-8")
     except (ValueError, OSError, cv2.error) as exc:
         raise SystemExit(f"Mosaic failed: {exc}") from exc
     print(result, flush=True)

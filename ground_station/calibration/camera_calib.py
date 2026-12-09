@@ -31,26 +31,30 @@ class CameraProfile:
     fov_vertical_deg: float
     reprojection_error_px: float
 
-    def compute_gsd_m_per_px(self, altitude_m: float) -> Tuple[float, float]:
-        """Возвращает масштаб (м/пиксель) по горизонтали и вертикали на высоте altitude_m."""
-        gsd_x = altitude_m / self.fx
-        gsd_y = altitude_m / self.fy
+    def compute_gsd_m_per_px(self, altitude_m: float, gimbal_deg: float = -80.0) -> Tuple[float, float]:
+        """Возвращает масштаб (м/пиксель) в центре кадра на высоте altitude_m с учётом угла подвеса."""
+        pitch = math.radians(min(90.0, max(10.0, abs(gimbal_deg))))
+        gsd_x = altitude_m / (self.fx * math.sin(pitch))
+        gsd_y = altitude_m / (self.fy * math.sin(pitch))
         return gsd_x, gsd_y
 
-    def ground_footprint_m(self, altitude_m: float) -> Tuple[float, float]:
-        """Возвращает размер области покрытия одного кадра на полу (ширина, высота) в метрах."""
-        w_m = 2.0 * altitude_m * math.tan(math.radians(self.fov_horizontal_deg / 2.0))
-        h_m = 2.0 * altitude_m * math.tan(math.radians(self.fov_vertical_deg / 2.0))
-        return w_m, h_m
+    def ground_footprint_m(self, altitude_m: float, gimbal_deg: float = -80.0) -> Tuple[float, float]:
+        """Возвращает ориентировочный размер области покрытия одного кадра на полу (ширина, длина) в м."""
+        pitch = math.radians(min(90.0, max(10.0, abs(gimbal_deg))))
+        slant = altitude_m / math.sin(pitch)
+        w_m = 2.0 * slant * math.tan(math.radians(self.fov_horizontal_deg / 2.0))
+        half_v = math.radians(self.fov_vertical_deg / 2.0)
+        near = altitude_m / math.tan(min(math.radians(89.5), pitch + half_v)) if (pitch + half_v) < math.pi / 2 else -altitude_m * math.tan(pitch + half_v - math.pi / 2)
+        far = altitude_m / math.tan(max(math.radians(5.0), pitch - half_v))
+        return w_m, abs(far - near)
 
 
-def calibrate_from_images(
-    images_glob: str,
-    camera_name: str = "PioneerMini2_OV13B10",
-    pattern_size: Tuple[int, int] = (9, 6),
-    square_size_m: float = 0.025,
+def _calibrate_frames(
+    frames,
+    camera_name: str,
+    pattern_size: Tuple[int, int],
+    square_size_m: float,
 ) -> CameraProfile:
-    """Калибрует камеру по серии снимков шахматной доски."""
     import cv2
     import numpy as np
 
@@ -61,12 +65,7 @@ def calibrate_from_images(
     imgpoints = []
     img_shape = None
 
-    files = sorted(glob.glob(images_glob))
-    if not files:
-        raise FileNotFoundError(f"Не найдены изображения для калибровки по маске: {images_glob}")
-
-    for path in files:
-        img = cv2.imread(path)
+    for img in frames:
         if img is None:
             continue
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -93,15 +92,60 @@ def calibrate_from_images(
         camera_name=camera_name,
         image_width=w,
         image_height=h,
-        fx=fx,
-        fy=fy,
-        cx=cx,
-        cy=cy,
-        dist_coeffs=[float(v) for v in dist.ravel()],
+        fx=round(fx, 2),
+        fy=round(fy, 2),
+        cx=round(cx, 2),
+        cy=round(cy, 2),
+        dist_coeffs=[round(float(v), 6) for v in dist.ravel()],
         fov_horizontal_deg=round(fov_h, 2),
         fov_vertical_deg=round(fov_v, 2),
         reprojection_error_px=round(float(reproj_err), 4),
     )
+
+
+def calibrate_from_images(
+    images_glob: str,
+    camera_name: str = "PioneerMini2_OV13B10",
+    pattern_size: Tuple[int, int] = (9, 6),
+    square_size_m: float = 0.025,
+) -> CameraProfile:
+    """Калибрует камеру по серии снимков шахматной доски."""
+    import cv2
+
+    files = sorted(glob.glob(images_glob))
+    if not files:
+        raise FileNotFoundError(f"Не найдены изображения для калибровки по маске: {images_glob}")
+    frames = (cv2.imread(p) for p in files)
+    return _calibrate_frames(frames, camera_name, pattern_size, square_size_m)
+
+
+def calibrate_from_video(
+    video_path: Path,
+    camera_name: str = "PioneerMini2_OV13B10",
+    pattern_size: Tuple[int, int] = (9, 6),
+    square_size_m: float = 0.025,
+    stride: int = 15,
+    max_samples: int = 25,
+) -> CameraProfile:
+    """Калибрует камеру по короткому видео с шахматной доской (отбирает до max_samples кадров)."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise FileNotFoundError(f"Не удалось открыть видео: {video_path}")
+    sampled = []
+    idx = 0
+    try:
+        while len(sampled) < max_samples:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            idx += 1
+            if idx % stride == 0:
+                sampled.append(frame)
+    finally:
+        cap.release()
+    return _calibrate_frames(sampled, camera_name, pattern_size, square_size_m)
 
 
 def default_pioneer_mini2_profile() -> CameraProfile:
@@ -127,24 +171,32 @@ def default_pioneer_mini2_profile() -> CameraProfile:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Калибровка камеры и расчёт GSD")
+    parser = argparse.ArgumentParser(description="Калибровка камеры по шахматной доске и расчёт GSD")
     parser.add_argument("--images", type=str, help="Glob-маска фото шахматной доски, напр. 'calib/*.jpg'")
+    parser.add_argument("--video", type=Path, help="Короткое видео с шахматной доской (альтернатива --images)")
+    parser.add_argument("--cols", type=int, default=9, help="Число внутренних углов по горизонтали")
+    parser.add_argument("--rows", type=int, default=6, help="Число внутренних углов по вертикали")
+    parser.add_argument("--square", type=float, default=0.025, help="Размер клетки доски, м")
     parser.add_argument("--name", type=str, default="PioneerMini2_OV13B10")
-    parser.add_argument("--altitude", type=float, default=2.2, help="Рабочая высота для расчёта GSD (м)")
+    parser.add_argument("--altitude", type=float, default=2.0, help="Рабочая высота для расчёта GSD (м)")
+    parser.add_argument("--gimbal", type=float, default=-80.0, help="Угол подвеса камеры (град, -80 по board.py)")
     parser.add_argument("--out", type=Path, default=Path("camera_profile.json"))
     args = parser.parse_args()
 
-    if args.images:
-        profile = calibrate_from_images(args.images, camera_name=args.name)
+    pattern = (args.cols, args.rows)
+    if args.video:
+        profile = calibrate_from_video(args.video, camera_name=args.name, pattern_size=pattern, square_size_m=args.square)
+    elif args.images:
+        profile = calibrate_from_images(args.images, camera_name=args.name, pattern_size=pattern, square_size_m=args.square)
     else:
         profile = default_pioneer_mini2_profile()
 
     args.out.write_text(json.dumps(asdict(profile), ensure_ascii=False, indent=2), encoding="utf-8")
-    gsd_x, _ = profile.compute_gsd_m_per_px(args.altitude)
-    w_m, h_m = profile.ground_footprint_m(args.altitude)
+    gsd_x, _ = profile.compute_gsd_m_per_px(args.altitude, args.gimbal)
+    w_m, h_m = profile.ground_footprint_m(args.altitude, args.gimbal)
     print(f"[Camera-Agnostic] Профиль '{profile.camera_name}' сохранён в {args.out}")
-    print(f"  FOV: {profile.fov_horizontal_deg}° x {profile.fov_vertical_deg}°")
-    print(f"  На высоте {args.altitude} м -> Покрытие кадра: {w_m:.2f}x{h_m:.2f} м | GSD: {gsd_x * 1000:.2f} мм/пикс")
+    print(f"  FOV: {profile.fov_horizontal_deg}° x {profile.fov_vertical_deg}° | Reproj error: {profile.reprojection_error_px} px")
+    print(f"  Высота {args.altitude} м, подвес {args.gimbal}° -> Покрытие: {w_m:.2f} x {h_m:.2f} м | GSD: {gsd_x * 1000:.2f} мм/пикс")
 
 
 if __name__ == "__main__":

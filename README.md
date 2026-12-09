@@ -65,10 +65,11 @@ tech-tsundere/
 ├── tests/
 │   └── flight_accuracy_test.py    # Расчёт погрешности полёта (Loop Closure Error & RMSE)
 ├── docs/
+│   ├── presentation_tsundere.pptx # Готовая презентация предзащиты (8 слайдов, стиль Сириус)
 │   ├── TEAM_GUIDE.md              # Полный пошаговый гайд для команды (от git clone до YOLO26x)
 │   ├── CHECKLIST.md               # Краткий боевой чек-лист запуска на дроне и ноутбуке
 │   ├── ARCHITECTURE.md            # Полная архитектура, ТТХ железа, сравнение с аналогами
-│   └── PITCH_5MIN.md              # Сценарий 5-минутного выступления и ответы жюри
+│   └── PITCH_5MIN.md              # Сценарий 5-минутного выступления (под 8 слайдов) и Q&A
 ├── requirements.txt
 └── LICENSE
 ```
@@ -85,12 +86,16 @@ python3 pioneer_kit/start.py plan
 ### 2. Боевой запуск на дроне и ноутбуке
 Подробная инструкция для всей команды: **[docs/TEAM_GUIDE.md](docs/TEAM_GUIDE.md)** (краткий чек-лист — [docs/CHECKLIST.md](docs/CHECKLIST.md)):
 - На борту: `python3 -u start.py` (раздача) → `python3 -u start.py camera` → `python3 -u start.py fly --confirm-down`
-- На ноутбуке: `python3 pioneer_kit/transfer.py watch` (приём + автосшивка `mosaic.jpg`)
-- Детекция `YOLO26x`: `python3 ground_station/vision/detect_mosaic.py received/<запуск>`
+- На ноутбуке (полный автомат: приём SHA-256 + сшивка `mosaic.jpg` + детекция `YOLO26x`):
+  `python3 pioneer_kit/transfer.py watch --detect --weights yolo26x_int8_openvino_model --device intel:npu`
+- Или ручной запуск детекции по вылету (`mosaic` / `frames` со Spatial NMS и 3D-проекцией подвеса `−80°`):
+  `python3 ground_station/vision/detect_mosaic.py pioneer_kit/received/<запуск>`
+- Расчёт реальной погрешности (Loop Closure + RMSE):
+  `python3 tests/flight_accuracy_test.py pioneer_kit/received/<запуск> --truth ground_truth.json`
 
-### 3. Запуск интерактивного Web-GUI
+### 3. Запуск интерактивного Web-GUI (подхватывает реальные вылеты из `received/`)
 ```bash
-python3 ground_station/gui/server.py
+python3 ground_station/gui/server.py --received pioneer_kit/received
 # Откройте в браузере: http://127.0.0.1:8080
 ```
 
