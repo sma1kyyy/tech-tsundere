@@ -1,6 +1,6 @@
 """
 Модуль детекции, дообучения и экспорта на базе Ultralytics YOLO26n.
-Команда «Цундере» — проект «ЭкоСкаут-26».
+Команда «Цундере» — кейс «Обнаружение и картографирование мусора» (tech-tsundere).
 
 Почему YOLO26n:
 - 2.4M параметров, 5.5 GFLOPs (640x640)
@@ -65,7 +65,7 @@ class TrashDetectorYOLO26:
         epochs: int = 50,
         imgsz: int = 640,
         batch: int = 16,
-        project_dir: str = "runs/ecoscout26",
+        project_dir: str = "runs/tech_tsundere",
     ) -> str:
         """Дообучение YOLO26n на собственном датасете с аугментацией под надирную съёмку."""
         train_res = self.model.train(

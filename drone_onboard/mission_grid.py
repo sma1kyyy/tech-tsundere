@@ -1,6 +1,6 @@
 """
 Бортовой модуль автономного облёта полигона «змейкой» для Геоскан Пионер Мини 2.
-Команда «Цундере» — проект «ЭкоСкаут-26» (Технологический суверенитет 2026).
+Команда «Цундере» — кейс «Обнаружение и картографирование мусора» (Технологический суверенитет 2026).
 
 Ограничения площадки:
 - Высота потолка: 3.0 м
@@ -88,7 +88,7 @@ def run_mission(
     frames_dir.mkdir(exist_ok=True)
 
     metadata: List[FrameTelemetry] = []
-    print(f"[ЭкоСкаут-26] Полигон: {width_m}x{height_m} м | Высота: {altitude_m} м | Точек: {len(waypoints)}")
+    print(f"[Цундере | Миссия] Полигон: {width_m}x{height_m} м | Высота: {altitude_m} м | Точек: {len(waypoints)}")
 
     if dry_run:
         print("[DRY-RUN] Режим симуляции без запуска двигателей.")
@@ -117,11 +117,11 @@ def run_mission(
         gimbal = ServoCamera()
 
         try:
-            print("[ЭкоСкаут-26] Переводим сервоподвес камеры в надир (-85°)...")
+            print("[Цундере | Миссия] Переводим сервоподвес камеры в надир (-85°)...")
             gimbal.set_angle(NADIR_GIMBAL_ANGLE_DEG)
             time.sleep(0.5)
 
-            print("[ЭкоСкаут-26] Взлёт...")
+            print("[Цундере | Миссия] Взлёт...")
             drone.arm()
             drone.takeoff()
             time.sleep(1.5)
@@ -153,7 +153,7 @@ def run_mission(
                 metadata.append(rec)
                 print(f"  [OK] Кадр #{idx:02d} сохранён: ({rec.x_m:.2f}, {rec.y_m:.2f}, {rec.z_m:.2f}) м")
 
-            print("[ЭкоСкаут-26] Возврат в точку старта (0, 0) и посадка...")
+            print("[Цундере | Миссия] Возврат в точку старта (0, 0) и посадка...")
             drone.go_to_local_point(x=0.0, y=0.0, z=altitude_m, yaw=0.0)
             while not drone.point_reached():
                 time.sleep(0.05)
@@ -163,7 +163,7 @@ def run_mission(
 
     manifest_path = output_dir / "mission_manifest.json"
     manifest = {
-        "project": "ЭкоСкаут-26 (Команда Цундере)",
+        "project": "tech-tsundere (Команда Цундере)",
         "uav": "Geoscan Pioneer Mini 2",
         "area_m": {"width": width_m, "height": height_m},
         "altitude_m": altitude_m,

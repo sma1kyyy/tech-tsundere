@@ -1,5 +1,5 @@
 """
-Интерактивная наземная станция (Web GUI) «ЭкоСкаут-26» — Команда «Цундере».
+Интерактивная наземная станция (Web GUI) — Команда «Цундере» (tech-tsundere).
 Не требует сторонних библиотек для запуска: использует встроенный http.server.
 Запуск: python3 ground_station/gui/server.py -> http://127.0.0.1:8080
 """
@@ -14,7 +14,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ЭкоСкаут-26 — Команда «Цундере» | Наземная станция</title>
+<title>Обнаружение и картографирование мусора — Команда «Цундере»</title>
 <style>
   :root {
     --bg: #0b1020; --card: #141b33; --border: #26335c;
@@ -89,8 +89,8 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
 <header>
   <div class="brand">
-    <span>ЭкоСкаут-26</span>
-    <span class="badge">Команда «Цундере» (6 чел.)</span>
+    <span>Обнаружение и картографирование мусора</span>
+    <span class="badge">Команда «Цундере»</span>
     <span class="badge">Пионер Мини 2 + YOLO26n</span>
   </div>
   <div class="status">
@@ -282,10 +282,10 @@ function recalcGsd() {
 }
 
 function exportJSON() {
-  const blob = new Blob([JSON.stringify({ project: "ЭкоСкаут-26 (Цундере)", items: ITEMS }, null, 2)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify({ project: "tech-tsundere (Команда Цундере)", items: ITEMS }, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "ecoscout26_trash_map.json";
+  a.download = "tsundere_trash_map.json";
   a.click();
 }
 
@@ -309,12 +309,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Запуск Web-GUI наземной станции ЭкоСкаут-26")
+    parser = argparse.ArgumentParser(description="Запуск Web-GUI наземной станции (Команда Цундере)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     server = HTTPServer((args.host, args.port), Handler)
-    print(f"[ЭкоСкаут-26 / Цундере] GUI запущен: http://{args.host}:{args.port}")
+    print(f"[tech-tsundere | Цундере] GUI запущен: http://{args.host}:{args.port}")
     server.serve_forever()
 
 

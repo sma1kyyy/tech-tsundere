@@ -1,7 +1,7 @@
 """
 Картографический движок: проекция детекций в локальные метры (X, Y),
 пространственная дедупликация (Spatial NMS) и генерация карты с иконками-кропами мусора.
-Команда «Цундере» — проект «ЭкоСкаут-26».
+Команда «Цундере» — кейс «Обнаружение и картографирование мусора» (tech-tsundere).
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def spatial_deduplicate(
 def export_map_report(items: List[MappedTrashItem], out_path: Path) -> Dict:
     """Сохраняет итоговый реестр находок в JSON + GeoJSON-совместимом формате."""
     payload = {
-        "project": "ЭкоСкаут-26 (Команда Цундере)",
+        "project": "tech-tsundere (Команда Цундере)",
         "total_unique_objects": len(items),
         "items": [asdict(i) for i in items],
         "geojson": {
