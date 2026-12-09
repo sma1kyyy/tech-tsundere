@@ -231,7 +231,7 @@ class Flight:
             raise RuntimeError("Battery telemetry unavailable")
         if airborne and s["flight_state"] != "IN_SKY":
             raise RuntimeError("Flight state is not IN_SKY")
-        if self.home is not None:
+        if self.home is not None and not (self.rec.stage == "takeoff" and getattr(self, "nav_system", "") == "OPT"):
             dx, dy, z = (s["position"][i] - self.home[i] for i in range(3))
             c, sine, direction = self.plan["rotation"]
             x, y = c*dx + sine*dy, direction*(-sine*dx + c*dy)
@@ -246,7 +246,8 @@ class Flight:
         return s
 
     def preflight(self):
-        if name(self.drone.get_nav_system(update=True)) not in ("OPT", "LPS"):
+        self.nav_system = name(self.drone.get_nav_system(update=True))
+        if self.nav_system not in ("OPT", "LPS"):
             raise RuntimeError("Select local or optical navigation first")
         self.rec.stage = "preflight"
         samples = []
@@ -368,6 +369,12 @@ class Flight:
             self.rec.stage = "takeoff"
             self.rec.publish()
             self.takeoff()
+            if getattr(self, "nav_system", "") == "OPT":
+                # Pioneer Mini 2 zeroes OPT local XY on arm/takeoff; re-anchor XY after IN_SKY.
+                time.sleep(0.5)
+                air = self.check(airborne=True)
+                self.home = (air["position"][0], air["position"][1], self.home[2])
+                print(f"OPT origin re-locked after takeoff: {self.home}", flush=True)
             for index, (x, y, dx, dy) in enumerate(self.plan["points"], 1):
                 self.rec.stage = f"point_{index:03}"
                 print(self.rec.stage, f"room {x:+.2f}, {y:+.2f}", flush=True)
