@@ -650,6 +650,18 @@ class DroneAgent:
         threading.Thread(target=_worker, name="servo-sweep", daemon=True).start()
         return {"ok": True, "sweeping": True}
 
+    def _safe_get_nav_system(self) -> str:
+        for upd in (True, True, False):
+            try:
+                val = self.drone.get_nav_system(update=upd)
+                if val is not None:
+                    return enum_name(val)
+            except Exception:
+                time.sleep(0.08)
+        with self._tele_lock:
+            cached = str(self.telemetry.get("nav_system") or "UNKNOWN")
+        return cached
+
     def _telemetry_loop(self) -> None:
         nav_refresh_t = 0.0
         nav_sys = "UNKNOWN"
@@ -657,7 +669,9 @@ class DroneAgent:
             try:
                 now = time.monotonic()
                 if now - nav_refresh_t > 5.0:
-                    nav_sys = enum_name(self.drone.get_nav_system(update=True))
+                    got_nav = self._safe_get_nav_system()
+                    if got_nav != "UNKNOWN":
+                        nav_sys = got_nav
                     nav_refresh_t = now
                 batt = self.drone.get_battery_status()
                 bv = round(float(batt[0]), 3) if batt and batt[0] and math.isfinite(batt[0]) else None
@@ -942,7 +956,7 @@ class DroneAgent:
             st = enum_name(self.drone.get_fly_state())
             if st != "ON_LAND":
                 raise RuntimeError(f"Дрон уже не на земле ({st})")
-            nav_sys = enum_name(self.drone.get_nav_system(update=True))
+            nav_sys = self._safe_get_nav_system()
             if nav_sys not in ("OPT", "LPS"):
                 raise RuntimeError(f"Неверная навигация: {nav_sys} (нужна OPT или LPS)")
             nav_st = enum_name(self.drone.get_nav_status_lps())
@@ -1262,7 +1276,7 @@ class DroneAgent:
             self.last_run_id = run_id
 
             self.mission_stage = "preflight"
-            nav_sys = enum_name(self.drone.get_nav_system(update=True))
+            nav_sys = self._safe_get_nav_system()
             batt = self.drone.get_battery_status()
             if nav_sys not in ("OPT", "LPS"):
                 raise RuntimeError(f"Неверная навигация: {nav_sys} (нужна OPT или LPS)")
