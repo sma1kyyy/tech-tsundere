@@ -2309,16 +2309,33 @@ body.has-task-window .hud-node-badge.is-visible { opacity: 0 !important; pointer
   body.has-task-window .tb-model,
   body.has-task-window .tb-btn { text-shadow: none !important; }
   #hud-windows .hud-win {
-    inset: 58px 0 0 !important;
+    inset: 58px 0 58px !important;
     width: 100vw !important;
-    height: calc(100dvh - 58px) !important;
+    height: calc(100dvh - 116px) !important;
     max-height: none !important;
     border: 0 !important;
     border-radius: 16px 16px 0 0 !important;
     animation-name: task-enter-mobile;
   }
   @keyframes task-enter-mobile { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
-  body.has-task-window .quick-dock { opacity: 0 !important; pointer-events: none !important; }
+  body.has-task-window .quick-dock {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    inset: auto 0 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: 58px !important;
+    padding: 0 8px !important;
+    display: flex !important;
+    justify-content: space-around !important;
+    align-items: center !important;
+    gap: 0 !important;
+    transform: none !important;
+    border-top: 1px solid rgba(32, 31, 28, .08) !important;
+    background: #f7f6f2 !important;
+  }
+  body.has-task-window .qd-item { padding: 10px 4px !important; }
+  body.has-task-window .qd-lbl { font-size: 11px !important; }
   #hud-windows .hud-win-body { padding: 18px 20px 34px !important; }
   #hud-windows .hp-mission-layout { display: block !important; }
   #hud-windows .hp-mini-radar-box { margin-bottom: 16px; }
