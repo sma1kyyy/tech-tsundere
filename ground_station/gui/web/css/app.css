@@ -2264,6 +2264,7 @@ body.is-about-open .arch-showcase { display: block !important; }
 }
 #hud-windows .hp-feed-tag,
 #hud-windows .hp-feed-hud { font-size: 10px !important; letter-spacing: 0 !important; }
+#hud-windows .hp-feed-hud { display: none !important; }
 #hud-windows .hp-reticle-corners,
 #hud-windows .hp-crosshair { display: none !important; }
 #hud-windows .hp-viewport,

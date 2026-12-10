@@ -796,10 +796,10 @@ function createCamMainSpec({ sceneController } = {}) {
   let sliderDragging = false;
 
   const GIMBAL_PRESETS = [
-    { deg: 10,  label: '+10° ГОРИЗОНТ (КУРС)' },
-    { deg: 0,   label: '0° ОБЗОР (-10°)' },
-    { deg: -45, label: '-45° ДИАГОНАЛЬ' },
-    { deg: -80, label: '-80° НАДИР' },
+    { deg: 10,  label: 'Вперёд' },
+    { deg: 0,   label: 'Обзор' },
+    { deg: -45, label: 'Под углом' },
+    { deg: -80, label: 'Вниз' },
   ];
 
   const html = () => `
@@ -807,13 +807,13 @@ function createCamMainSpec({ sceneController } = {}) {
       <div class="hp-toolbar">
         <div class="hp-seg-group" data-role="view-mode">
           <button type="button" class="hp-seg ${uiMemory.camViewMode === 'single' ? 'is-active' : ''}" data-view="single">
-            ${iconSvg('cam', 12)} <span>SINGLE</span>
+            ${iconSvg('cam', 12)} <span>Одна</span>
           </button>
           <button type="button" class="hp-seg ${uiMemory.camViewMode === 'split' ? 'is-active' : ''}" data-view="split">
-            ${iconSvg('split', 12)} <span>SPLIT 50/50</span>
+            ${iconSvg('split', 12)} <span>Две</span>
           </button>
           <button type="button" class="hp-seg ${uiMemory.camViewMode === 'pip' ? 'is-active' : ''}" data-view="pip">
-            ${iconSvg('pip', 12)} <span>PiP</span>
+            ${iconSvg('pip', 12)} <span>В углу</span>
           </button>
         </div>
         <div class="hp-guard-pill mono" data-bind="forward-guard">CORRIDOR: —</div>
@@ -3236,6 +3236,11 @@ function foldTaskSections(id, target) {
   } else if (id === 'power_link') {
     if (sections[2] && sections[0]) panel.insertBefore(sections[2], sections[0]);
     detail('Симулятор и дополнительные настройки', [sections[1], ...sections.slice(3)].filter(Boolean));
+  } else if (id === 'cam_main') {
+    const servoRow = sections[0]?.querySelector('.hp-row-between.hp-mt-sm');
+    const note = servoRow?.querySelector('.hp-subnote');
+    const sweep = servoRow?.querySelector('[data-act="sweep-gimbal"]');
+    detail('Проверка привода', [note, sweep].filter(Boolean));
   } else {
     const visible = {
       cam_main: 1,
@@ -3271,6 +3276,8 @@ function foldTaskSections(id, target) {
     'stitch-run': 'Собрать снимки',
     'detect-run': 'Распознать мусор',
     'pin-now': 'Отметить находку',
+    'pin-main': 'Отметить кадр',
+    'sweep-gimbal': 'Проверить привод',
   };
   panel.querySelectorAll('[data-act]').forEach((button) => {
     const label = actionLabels[button.dataset.act];

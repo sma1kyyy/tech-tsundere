@@ -1761,33 +1761,19 @@ expect {{
         h, w = canvas.shape[:2]
 
         if forward_guard is not None:
-            cx, cy = w // 2, h // 2
             st_kind = str(forward_guard.get("status") or "clear")
             net_d = forward_guard.get("net_ahead_m")
             if st_kind == "brake":
-                g_col = (70, 75, 245)  # Crimson BGR
-                g_txt = f"STOP / NET AHEAD {net_d:.2f}m" if isinstance(net_d, (int, float)) else "OBSTACLE AHEAD!"
+                g_col = (66, 75, 194)
+                g_txt = f"STOP  {net_d:.2f} m" if isinstance(net_d, (int, float)) else "STOP"
             elif st_kind == "turn_zone":
-                g_col = (35, 185, 250)  # Amber BGR
-                g_txt = f"NET TURN ZONE {net_d:.2f}m -> ROTATE" if isinstance(net_d, (int, float)) else "TURN ZONE"
-            else:
-                g_col = (225, 205, 40)  # Cyan BGR
-                g_txt = f"COURSE CLEAR | NET {net_d:.2f}m" if isinstance(net_d, (int, float)) else "COURSE CLEAR (+10 FWD)"
-            # Коридор безопасности курса по центру кадра MAIN
-            bw, bh = int(w * 0.22), int(h * 0.20)
-            cv2.rectangle(canvas, (cx - bw, cy - bh), (cx + bw, cy + bh), g_col, 1, cv2.LINE_AA)
-            cv2.line(canvas, (cx - 18, cy), (cx + 18, cy), g_col, 1, cv2.LINE_AA)
-            cv2.line(canvas, (cx, cy - 18), (cx, cy + 18), g_col, 1, cv2.LINE_AA)
-            cv2.putText(
-                canvas,
-                g_txt,
-                (max(12, cx - bw), min(h - 14, cy + bh + 20)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.52,
-                g_col,
-                2,
-                cv2.LINE_AA,
-            )
+                g_col = (82, 137, 182)
+                g_txt = f"TURN  {net_d:.2f} m" if isinstance(net_d, (int, float)) else "TURN"
+            if st_kind in {"brake", "turn_zone"}:
+                label_width = max(120, len(g_txt) * 13 + 28)
+                cv2.rectangle(canvas, (12, h - 52), (label_width, h - 12), g_col, -1)
+                cv2.putText(canvas, g_txt, (24, h - 25), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.64, (255, 255, 255), 2, cv2.LINE_AA)
 
         if draw_nadir_reticle:
             cx, cy = w // 2, h // 2
@@ -1828,17 +1814,11 @@ expect {{
                 cv2.LINE_AA,
             )
 
-        cv2.rectangle(canvas, (0, 0), (w, 30), (24, 16, 10), -1)
-        cv2.putText(
-            canvas,
-            hud_text,
-            (10, 20),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.53,
-            (232, 240, 255),
-            1,
-            cv2.LINE_AA,
-        )
+        source_label = "SIMULATION" if "[SIM 3D]" in hud_text else "LIVE"
+        label_width = 132 if source_label == "SIMULATION" else 66
+        cv2.rectangle(canvas, (12, 12), (label_width, 38), (44, 44, 44), -1)
+        cv2.putText(canvas, source_label, (20, 30), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.47, (255, 255, 255), 1, cv2.LINE_AA)
         return canvas
 
     def _filter_sim_dets(self, dets: Sequence[Dict[str, Any]], cam_name: str) -> List[Dict[str, Any]]:
@@ -2054,7 +2034,7 @@ expect {{
                         hud_opt,
                         box_color=(129, 225, 45),
                         tag_bg=(38, 86, 18),
-                        draw_nadir_reticle=True,
+                        draw_nadir_reticle=False,
                     )
                     ok_o, jpg_o = cv2.imencode(".jpg", ann_opt, [cv2.IMWRITE_JPEG_QUALITY, 78])
                     if ok_o:
