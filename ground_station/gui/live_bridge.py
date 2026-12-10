@@ -608,6 +608,17 @@ class DroneBridge:
         for p in sorted(ROOT.glob("*openvino_model")):
             if p.is_dir():
                 found.append(p.name)
+        ai_dir = ROOT / "AICode"
+        if ai_dir.is_dir():
+            for p in sorted(ai_dir.glob("*.pt")):
+                rel = f"AICode/{p.name}"
+                if rel not in found:
+                    found.append(rel)
+            for p in sorted(ai_dir.glob("*openvino_model")):
+                if p.is_dir():
+                    rel = f"AICode/{p.name}"
+                    if rel not in found:
+                        found.append(rel)
         for d in ("yolo26x.pt", "yolo26n.pt"):
             if d not in found:
                 found.append(d)
@@ -2067,7 +2078,7 @@ expect {{
         }
         dev = (self.yolo_device or "auto").strip()
         if dev and dev != "auto":
-            if dev == "openvino:cpu":
+            if dev == "openvino:cpu" or (is_ov and dev.startswith(("cuda", "mps"))):
                 kwargs["device"] = "cpu"
             elif dev.startswith("intel:") and not is_ov:
                 kwargs["device"] = "cpu"
@@ -2466,6 +2477,9 @@ expect {{
                 x_m = item_right
                 y_m = item_fwd
                 cls_name = str(det.get("class", "waste"))
+                if cls_name.strip().lower() in ("legs", "person"):
+                    # Ноги оператора/людей за сеткой не считаем мусором на карте пола (но оставляем в радаре препятствий MAIN)
+                    continue
                 conf = round(float(det.get("conf", 0.0)), 3)
 
                 # Небольшой отступ вокруг бокса для аккуратной иконки-кропа
