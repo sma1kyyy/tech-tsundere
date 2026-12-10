@@ -479,11 +479,10 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 return
 
             if path == "/api/wifi/current":
-                info = get_current_wifi_info()
+                info = bridge.get_effective_wifi_current()
                 pub_urls = discover_public_urls()
                 relay_st = bridge.relay_client.get_status()
                 info["local_ip"] = info.get("local_ip") or info.get("ip_en0")
-                info["agent_alive"] = bridge.is_agent_alive()
                 info["mode"] = bridge.get_mode()
                 info["sim_enabled"] = bridge.sim_enabled
                 info["relay_active"] = bridge.is_relay_receiving()
@@ -494,7 +493,10 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 return
 
             if path == "/api/wifi/scan":
-                self._send_json({"networks": scan_wifi_networks()})
+                q = urlparse(self.path).query
+                force = "force=1" in q or "refresh=1" in q
+                src = "mac_relay" if bridge.is_relay_receiving() else "local"
+                self._send_json({"networks": bridge.get_effective_wifi_networks(force_refresh=force), "source": src})
                 return
 
             if path == "/api/live/state":
@@ -580,10 +582,10 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
             try:
                 if path == "/api/wifi/connect":
-                    self._send_json(connect_wifi_network(str(body.get("ssid", "")), str(body.get("password", ""))))
+                    self._send_json(bridge.connect_effective_wifi(str(body.get("ssid", "")), str(body.get("password", ""))))
 
                 elif path == "/api/drone/connect":
-                    res = bridge.bootstrap_agent(
+                    res = bridge.connect_effective_drone(
                         host=str(body.get("host", "10.42.0.1")),
                         ssh_user=str(body.get("ssh_user", "pioneermini")),
                         ssh_pass=str(body.get("ssh_pass", "geoscan123")),
@@ -757,9 +759,17 @@ def main() -> None:
         action="store_true",
         help="Включить интерактивный 3D-симулятор двух камер БПЛА сразу при старте",
     )
+    parser.add_argument(
+        "--relay-to",
+        default="",
+        help="Автоматически запустить полевой ретранслятор (Wi-Fi Mac + камеры дрона) на удалённый сервер",
+    )
     args = parser.parse_args()
 
     bridge = DroneBridge(received_dir=args.received, sim_enabled=args.sim)
+    if args.relay_to.strip():
+        r_res = bridge.configure_relay_client(True, args.relay_to.strip())
+        print(f"[tech-tsundere | Mac Relay] Автоподключение к облаку {args.relay_to.strip()}: {r_res.get('ok')}", flush=True)
     server = ReusableHTTPServer((args.host, args.port), make_handler(args.received, bridge))
     sim_tag = " [3D-SIM ACTIVE]" if args.sim else ""
     print(f"[tech-tsundere | Цундере V3] Веб-сервис запущен: http://{args.host}:{args.port}{sim_tag}", flush=True)

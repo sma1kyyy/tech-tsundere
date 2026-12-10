@@ -29,7 +29,7 @@ import ssl
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
@@ -75,12 +75,25 @@ class UplinkRelayClient:
     Потокобезопасен, может импортироваться напрямую в live_bridge.py / server.py или запускаться из CLI.
     """
 
-    def __init__(self, default_hz: float = 10.0) -> None:
+    def __init__(
+        self,
+        default_hz: float = 10.0,
+        host_command_handler: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        host_state_provider: Optional[Callable[[bool], Dict[str, Any]]] = None,
+    ) -> None:
         self._default_hz = max(1.0, min(25.0, float(default_hz)))
+        self._host_command_handler = host_command_handler
+        self._host_state_provider = host_state_provider
         self._lock = threading.Lock()
         self._cmd_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._host_thread: Optional[threading.Thread] = None
+
+        self._host_wifi_current: Optional[Dict[str, Any]] = None
+        self._host_wifi_networks: Optional[List[Dict[str, Any]]] = None
+        self._host_state_dirty: bool = False
+        self._last_host_push_mono: float = 0.0
 
         self._running: bool = False
         self._server_url: str = ""
@@ -141,6 +154,13 @@ class UplinkRelayClient:
                 daemon=True,
             )
             self._thread.start()
+            if self._host_state_provider is not None:
+                self._host_thread = threading.Thread(
+                    target=self._host_state_loop,
+                    name="tsundere-uplink-host-wifi",
+                    daemon=True,
+                )
+                self._host_thread.start()
 
         return {"ok": True, **self.get_status()}
 
@@ -230,6 +250,56 @@ class UplinkRelayClient:
 
         opt_jpg, _ = self._fetch_drone_jpeg("/snapshot/opt.jpg", timeout=0.9)
         return main_jpg, opt_jpg
+
+    def _refresh_host_state_once(self, include_scan: bool = False) -> None:
+        if self._host_state_provider is None:
+            return
+        try:
+            st = self._host_state_provider(include_scan)
+            if isinstance(st, dict):
+                with self._lock:
+                    if isinstance(st.get("wifi_current"), dict):
+                        self._host_wifi_current = st["wifi_current"]
+                    if isinstance(st.get("wifi_networks"), list):
+                        self._host_wifi_networks = st["wifi_networks"]
+                    self._host_state_dirty = True
+        except Exception:
+            pass
+
+    def _host_state_loop(self) -> None:
+        tick = 0
+        while not self._stop_event.is_set():
+            do_scan = (tick == 0) or (tick % 5 == 0)
+            self._refresh_host_state_once(include_scan=do_scan)
+            tick += 1
+            self._stop_event.wait(timeout=4.0)
+
+    def _execute_host_command_async(self, cmd: Dict[str, Any]) -> None:
+        cmd_id = str(cmd.get("id", ""))
+        raw_path = str(cmd.get("path", "")).strip()
+        payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+        if self._host_command_handler is None:
+            res_item = {"id": cmd_id, "ok": False, "error": "Host command handler not configured", "response": None}
+        else:
+            try:
+                resp = self._host_command_handler(raw_path, payload)
+                ok_flag = bool(resp.get("ok", True)) if isinstance(resp, dict) else True
+                res_item = {"id": cmd_id, "ok": ok_flag, "status_code": 200 if ok_flag else 400, "response": resp}
+                if raw_path == "/host/wifi/scan" and isinstance(resp, dict) and isinstance(resp.get("networks"), list):
+                    with self._lock:
+                        self._host_wifi_networks = resp["networks"]
+                        self._host_state_dirty = True
+                else:
+                    self._refresh_host_state_once(include_scan=False)
+            except Exception as exc:
+                res_item = {"id": cmd_id, "ok": False, "error": str(exc), "response": {"ok": False, "error": str(exc)}}
+
+        with self._cmd_lock:
+            self._pending_results.append(res_item)
+            if len(self._pending_results) > 100:
+                self._pending_results = self._pending_results[-100:]
+        with self._lock:
+            self._commands_executed += 1
 
     def _execute_drone_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
         """Исполняет одну команду от удалённого сервера на бортовом агенте дрона."""
@@ -355,6 +425,15 @@ class UplinkRelayClient:
                 "opt_b64": opt_b64,
                 "cmd_results": batch_results,
             }
+            now_m = time.monotonic()
+            with self._lock:
+                if self._host_state_dirty or (now_m - self._last_host_push_mono >= 3.5):
+                    if self._host_wifi_current is not None:
+                        payload["host_wifi_current"] = self._host_wifi_current
+                    if self._host_wifi_networks is not None:
+                        payload["host_wifi_networks"] = self._host_wifi_networks
+                    self._host_state_dirty = False
+                    self._last_host_push_mono = now_m
 
             # 2. Пушим пакет на удалённый публичный сервер и забираем очередь команд
             executed_now = 0
@@ -397,6 +476,14 @@ class UplinkRelayClient:
                     new_results: List[Dict[str, Any]] = []
                     for cmd in commands:
                         if not isinstance(cmd, dict):
+                            continue
+                        cpath = str(cmd.get("path", "")).strip()
+                        if cpath.startswith("/host/"):
+                            threading.Thread(
+                                target=self._execute_host_command_async,
+                                args=(cmd,),
+                                daemon=True,
+                            ).start()
                             continue
                         res = self._execute_drone_command(cmd)
                         new_results.append(res)

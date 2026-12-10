@@ -375,9 +375,15 @@ class DroneBridge:
         self._relay_opt_bgr: Any = None
         self._relay_cmd_queue: deque[Dict[str, Any]] = deque(maxlen=50)
         self._relay_cmd_results: Dict[str, Any] = {}
+        self._relay_wifi_current: Optional[Dict[str, Any]] = None
+        self._relay_wifi_networks: Optional[List[Dict[str, Any]]] = None
+        self._relay_wifi_scan_ts: float = 0.0
 
         # 3. Cloud Relay Client (field laptop streaming up to public server)
-        self.relay_client = UplinkRelayClient()
+        self.relay_client = UplinkRelayClient(
+            host_command_handler=self._execute_local_host_command,
+            host_state_provider=self._collect_local_host_state,
+        )
 
         # Direct physical drone status cache & background outbox sync
         self._direct_last_ts: float = 0.0
@@ -604,6 +610,14 @@ class DroneBridge:
             if opt_bgr is not None:
                 self._relay_opt_bgr = opt_bgr
 
+            hw_cur = payload.get("host_wifi_current")
+            if isinstance(hw_cur, dict):
+                self._relay_wifi_current = dict(hw_cur)
+            hw_nets = payload.get("host_wifi_networks")
+            if isinstance(hw_nets, list):
+                self._relay_wifi_networks = list(hw_nets)
+                self._relay_wifi_scan_ts = time.time()
+
             if isinstance(cmd_results, list):
                 for item in cmd_results:
                     if isinstance(item, dict) and item.get("id"):
@@ -737,34 +751,7 @@ class DroneBridge:
 
         # 2. Cloud Relay Receiver Mode (enqueue for field laptop's UplinkRelayClient)
         if self.is_relay_receiving():
-            cmd_id = uuid.uuid4().hex[:10]
-            cmd = {"id": cmd_id, "method": "POST", "path": norm_path, "payload": body}
-            deadline = time.monotonic() + 2.5
-            res_item: Optional[Dict[str, Any]] = None
-
-            with self._relay_cmd_cond:
-                self._relay_cmd_queue.append(cmd)
-                while cmd_id not in self._relay_cmd_results:
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
-                        break
-                    self._relay_cmd_cond.wait(timeout=rem)
-                res_item = self._relay_cmd_results.pop(cmd_id, None)
-
-            if res_item is not None:
-                resp_obj = res_item.get("response")
-                if isinstance(resp_obj, dict):
-                    out = dict(resp_obj)
-                    out.setdefault("ok", bool(res_item.get("ok", True)))
-                    if not out["ok"] and res_item.get("error") and "error" not in out:
-                        out["error"] = res_item["error"]
-                    return out
-                return {
-                    "ok": bool(res_item.get("ok", False)),
-                    "error": str(res_item.get("error") or ""),
-                    "response": resp_obj,
-                }
-            return {"ok": True, "queued": True, "command_id": cmd_id}
+            return self._send_relay_command(norm_path, body, wait_s=2.5, allow_queued=True)
 
         # 3. Direct Onboard Agent (:8866)
         try:
@@ -774,6 +761,130 @@ class DroneBridge:
             return res
         except (URLError, TimeoutError, OSError) as exc:
             return {"ok": False, "error": f"Бортовой агент {self.host}:{self.agent_port} недоступен: {exc}"}
+
+    def _send_relay_command(
+        self,
+        path: str,
+        body: Dict[str, Any],
+        wait_s: float = 2.5,
+        allow_queued: bool = True,
+    ) -> Dict[str, Any]:
+        cmd_id = uuid.uuid4().hex[:10]
+        cmd = {"id": cmd_id, "method": "POST", "path": path, "payload": body}
+        deadline = time.monotonic() + max(0.5, float(wait_s))
+        res_item: Optional[Dict[str, Any]] = None
+
+        with self._relay_cmd_cond:
+            self._relay_cmd_queue.append(cmd)
+            while cmd_id not in self._relay_cmd_results:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._relay_cmd_cond.wait(timeout=rem)
+            res_item = self._relay_cmd_results.pop(cmd_id, None)
+
+        if res_item is not None:
+            resp_obj = res_item.get("response")
+            if isinstance(resp_obj, dict):
+                out = dict(resp_obj)
+                out.setdefault("ok", bool(res_item.get("ok", True)))
+                if not out["ok"] and res_item.get("error") and "error" not in out:
+                    out["error"] = res_item["error"]
+                return out
+            return {
+                "ok": bool(res_item.get("ok", False)),
+                "error": str(res_item.get("error") or ""),
+                "response": resp_obj,
+            }
+        if allow_queued:
+            return {"ok": True, "queued": True, "command_id": cmd_id}
+        return {"ok": False, "error": "Таймаут ожидания ответа от полевого Mac-ретранслятора"}
+
+    def _collect_local_host_state(self, include_scan: bool = False) -> Dict[str, Any]:
+        cur = get_current_wifi_info()
+        cur["local_ip"] = cur.get("local_ip") or cur.get("ip_en0")
+        cur["agent_alive"] = self.is_agent_alive()
+        cur["host_label"] = f"{platform.node()} ({platform.system()})"
+        out: Dict[str, Any] = {"wifi_current": cur}
+        if include_scan:
+            out["wifi_networks"] = scan_wifi_networks()
+        return out
+
+    def _execute_local_host_command(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        if path == "/host/wifi/scan":
+            return {"ok": True, "networks": scan_wifi_networks(), "source": "mac_relay"}
+        if path == "/host/wifi/connect":
+            return connect_wifi_network(str(body.get("ssid", "")), str(body.get("password", "")))
+        if path == "/host/drone/connect":
+            return self.bootstrap_agent(
+                host=str(body.get("host", "10.42.0.1")),
+                ssh_user=str(body.get("ssh_user", "pioneermini")),
+                ssh_pass=str(body.get("ssh_pass", "geoscan123")),
+            )
+        return {"ok": False, "error": f"Unknown host command: {path}"}
+
+    def get_effective_wifi_current(self) -> Dict[str, Any]:
+        if self.is_relay_receiving():
+            with self._relay_lock:
+                rcur = dict(self._relay_wifi_current) if isinstance(self._relay_wifi_current, dict) else None
+                has_drone = isinstance(self._relay_status, dict)
+            if rcur is not None:
+                dev = rcur.get("wifi_dev") or "en0"
+                rcur["wifi_dev"] = f"Mac ({dev})" if "Mac" not in str(dev) else str(dev)
+                rcur["agent_alive"] = bool(rcur.get("agent_alive") or has_drone)
+                rcur["source"] = "mac_relay"
+                return rcur
+        info = get_current_wifi_info()
+        info["agent_alive"] = self.is_agent_alive()
+        info["source"] = "local"
+        return info
+
+    def get_effective_wifi_networks(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        if self.is_relay_receiving():
+            with self._relay_lock:
+                cached = list(self._relay_wifi_networks) if isinstance(self._relay_wifi_networks, list) else None
+                age = time.time() - self._relay_wifi_scan_ts
+            # Если уже есть свежий скан с Mac (< 8 сек), отдаём мгновенно; иначе запрашиваем живой скан на Mac
+            if cached is not None and age < 8.0 and not force_refresh:
+                return cached
+            res = self._send_relay_command("/host/wifi/scan", {}, wait_s=14.0, allow_queued=False)
+            if isinstance(res.get("networks"), list):
+                nets = list(res["networks"])
+                with self._relay_lock:
+                    self._relay_wifi_networks = nets
+                    self._relay_wifi_scan_ts = time.time()
+                return nets
+            if cached is not None:
+                return cached
+        return scan_wifi_networks()
+
+    def connect_effective_wifi(self, ssid: str, password: str = "geoscan123") -> Dict[str, Any]:
+        if self.is_relay_receiving():
+            return self._send_relay_command(
+                "/host/wifi/connect",
+                {"ssid": ssid, "password": password},
+                wait_s=26.0,
+                allow_queued=False,
+            )
+        return connect_wifi_network(ssid, password)
+
+    def connect_effective_drone(
+        self,
+        host: str = "10.42.0.1",
+        ssh_user: str = "pioneermini",
+        ssh_pass: str = "geoscan123",
+    ) -> Dict[str, Any]:
+        if self.is_relay_receiving():
+            res = self._send_relay_command(
+                "/host/drone/connect",
+                {"host": host, "ssh_user": ssh_user, "ssh_pass": ssh_pass},
+                wait_s=38.0,
+                allow_queued=False,
+            )
+            if res.get("ok"):
+                self.sim_enabled = False
+            return res
+        return self.bootstrap_agent(host=host, ssh_user=ssh_user, ssh_pass=ssh_pass)
 
     # ------------------------------------------------------------------ SSH Auto-Deploy & Outbox Sync
     def bootstrap_agent(

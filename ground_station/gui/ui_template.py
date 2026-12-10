@@ -2651,7 +2651,7 @@ async function refreshCurrentWifi() {
   }
 }
 
-async function scanWifiNetworks() {
+async function scanWifiNetworks(force = true) {
   const btn = document.getElementById('scanWifiBtn');
   const ind = document.getElementById('wifiRadarIndicator');
   const txt = document.getElementById('wifiRadarText');
@@ -2659,11 +2659,12 @@ async function scanWifiNetworks() {
   ind.classList.add('scanning');
   txt.textContent = 'Сканирование...';
   try {
-    const d = await apiJson('/api/wifi/scan');
+    const d = await apiJson(force ? '/api/wifi/scan?force=1' : '/api/wifi/scan');
     state.wifiNetworks = Array.isArray(d.networks) ? d.networks : [];
     renderWifiList();
     const dronesFound = state.wifiNetworks.filter(n => n.is_drone).length;
-    txt.textContent = dronesFound > 0 ? `Найдено БПЛА: ${dronesFound}` : `Сетей: ${state.wifiNetworks.length}`;
+    const srcTag = d.source === 'mac_relay' ? 'Mac · ' : '';
+    txt.textContent = dronesFound > 0 ? `${srcTag}Найдено БПЛА: ${dronesFound}` : `${srcTag}Сетей: ${state.wifiNetworks.length}`;
   } catch (err) {
     txt.textContent = 'Ошибка скана';
     appendConnLog(`Ошибка Wi-Fi радара: ${err}`);
@@ -4273,7 +4274,7 @@ renderZoneMatrix();
 previewGimbalAngle(-80);
 updateGsdCalculator();
 refreshCurrentWifi();
-scanWifiNetworks();
+scanWifiNetworks(false);
 pollLiveState();
 
 setInterval(pollLiveState, 900);
