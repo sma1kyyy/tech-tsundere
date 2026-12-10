@@ -592,14 +592,28 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                     )
                     self._send_json(res, 200 if res.get("ok") else 400)
 
+                elif path == "/api/drone/quick_reconnect":
+                    res = bridge.quick_reconnect_effective(
+                        wifi_pass=str(body.get("wifi_pass", "geoscan123") or "geoscan123"),
+                        ssh_pass=str(body.get("ssh_pass", "geoscan123") or "geoscan123"),
+                        ssid=str(body.get("ssid", "") or ""),
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+
                 elif path == "/api/drone/gimbal":
-                    self._send_json(bridge.command_drone("/gimbal", {"angle": body.get("angle", -80)}))
+                    self._send_json(bridge.command_drone("/gimbal", {"angle": body.get("angle", 10)}))
+
+                elif path == "/api/drone/flight/obstacle_brake":
+                    self._send_json(bridge.command_drone("/flight/obstacle_brake", body))
 
                 elif path == "/api/drone/gimbal/sweep":
                     self._send_json(bridge.command_drone("/gimbal/sweep", body))
 
                 elif path == "/api/drone/led":
                     self._send_json(bridge.command_drone("/led", body))
+
+                elif path == "/api/drone/flight/start_point":
+                    self._send_json(bridge.command_drone("/flight/start_point", body))
 
                 elif path == "/api/drone/flight/takeoff":
                     self._send_json(bridge.command_drone("/flight/takeoff", body))

@@ -330,11 +330,11 @@ class TestServoResilience(unittest.TestCase):
             _servo_priority=FakePriority,
             _start_threads=False,
         )
-        # При инициализации BrokenServo упал -> агент однократно пересоздал LegacyIntServo и применил -80°
+        # При инициализации BrokenServo упал -> агент однократно пересоздал LegacyIntServo и применил +10° (прямо по курсу)
         self.assertTrue(agent.servo_ok)
         self.assertEqual(agent.servo_holds, 1)
         self.assertEqual(len(created), 1)
-        self.assertEqual(created[0].angles, [-80])
+        self.assertEqual(created[0].angles, [10])
 
         # Проверка зажатия угла [-80, 30]
         ok = agent.set_gimbal(55.0)
@@ -371,13 +371,15 @@ class TestAgentMissionHoverAndHTTP(unittest.TestCase):
                 self.assertGreaterEqual(drone.land_calls, 1)
                 self.assertEqual(drone.get_fly_state(), "ON_LAND")
 
-                # Первый путевой шаг миссии (после фиксации home=(0.02, -0.03, 0.04) и yaw0=90°):
-                # fwd=0.50 -> dy=+0.50; right=0.20 -> dx=+0.20
-                first_wp = drone.waypoints[0]
-                self.assertAlmostEqual(first_wp[0], 0.02 + 0.20, places=5)
-                self.assertAlmostEqual(first_wp[1], -0.03 + 0.50, places=5)
-                self.assertAlmostEqual(first_wp[2], 0.04 + 1.40, places=5)
-                self.assertAlmostEqual(first_wp[3], 90.0, places=5)
+                # С nose_first=True (по умолчанию):
+                # 1) Сначала вертикальный выход на высоту 1.44 м на месте (0.02, -0.03),
+                # 2) Разворот НА МЕСТЕ (0.02, -0.03, 1.44) лицом к (0.22, 0.47) -> курс atan2(0.50, 0.20) = +68.20°,
+                # 3) Перелёт СТРОГО ПЕРЕДОМ в (0.22, 0.47, 1.44) с курсом +68.20°!
+                expected_heading = math.degrees(math.atan2(0.50, 0.20))
+                zone_wps = [wp for wp in drone.waypoints if abs(wp[0] - 0.22) < 1e-3 and abs(wp[1] - 0.47) < 1e-3]
+                self.assertGreaterEqual(len(zone_wps), 1)
+                self.assertAlmostEqual(zone_wps[0][2], 0.04 + 1.40, places=5)
+                self.assertAlmostEqual(zone_wps[0][3], expected_heading, places=2)
 
                 # Проверка сохранённых кадров MAIN + OPT и метаданных run.json
                 run_dir = Path(tmpdir) / agent.last_run_id
@@ -390,6 +392,74 @@ class TestAgentMissionHoverAndHTTP(unittest.TestCase):
                 self.assertEqual(fmeta["file"], "frame_001.jpg")
                 self.assertEqual(fmeta["opt_file"], "opt_001.jpg")
                 self.assertEqual(fmeta["nose_target_m"], [0.5, 0.2, 1.4])
+                self.assertEqual(fmeta["target_room_m"], [0.2, 0.5, 1.4])
+
+    def test_arbitrary_non_center_start_point_cross_cage_and_return_to_launch(self) -> None:
+        # Дрон поставлен у входа сзади-слева (-0.55, -0.50), курс OPT повёрнут на +90° CCW
+        drone = FakePioneer(yaw_deg=90.0)
+        agent = da.DroneAgent(_drone=drone, _start_threads=False)
+        agent._latest_main_jpeg = b"\xff\xd8MAIN_JPEG\xff\xd9"
+        agent._latest_opt_jpeg = b"\xff\xd8OPT_JPEG\xff\xd9"
+
+        # До взлёта на земле радар сразу отображает выбранную точку старта
+        agent.set_start_point(-0.55, -0.50)
+        pre_st = agent.get_status()
+        self.assertEqual(pre_st["start_nose"], [-0.55, -0.5])
+        self.assertEqual(pre_st["nose_position"], [-0.55, -0.5, 0.03])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(da, "OUTBOX", Path(tmpdir)):
+                # Полёт через всю клетку: Центр (0,0) -> Вперёд-Право (+0.50, +0.50) (диагональ > 1.45 м от старта!)
+                res = agent.start_mission(
+                    zones=[
+                        {"name": "Центр", "fwd": 0.0, "right": 0.0},
+                        {"name": "Вперёд-Право", "fwd": 0.50, "right": 0.50},
+                    ],
+                    altitude_m=1.30,
+                    hover_s=0.8,
+                    gimbal_deg=-60.0,
+                    start_pos={"fwd": -0.55, "right": -0.50},
+                )
+                self.assertTrue(res["started"])
+                assert agent.mission_thread is not None
+                agent.mission_thread.join(timeout=20.0)
+                self.assertFalse(agent.mission_thread.is_alive())
+
+                # Никаких ошибок геофенсинга при пролёте 1.45 м через клетку от заднего угла к переднему!
+                self.assertEqual(agent.last_error, "")
+                self.assertEqual(agent.zones_done, 2)
+                self.assertFalse(drone.disarmed_in_sky)
+                self.assertGreaterEqual(drone.land_calls, 1)
+                self.assertEqual(drone.get_fly_state(), "ON_LAND")
+
+                # При takeoff FakePioneer ставит home = (0.02, -0.03, 0.04), yaw0 = 90°:
+                # start_nose = (-0.55, -0.50) -> sdx = -0.50, sdy = -0.55 -> cage_center = (0.52, 0.52, 0.04)
+                assert agent.cage_center is not None
+                self.assertAlmostEqual(agent.cage_center[0], 0.52, places=4)
+                self.assertAlmostEqual(agent.cage_center[1], 0.52, places=4)
+
+                # Проверяем, что были посещены обе зоны (Центр 0.52,0.52 и Вперёд-Право 1.02,1.02),
+                # причём перед сменой направления дрон разворачивался НА МЕСТЕ (XY не менялись во время поворота!)
+                visited_center = any(abs(w[0] - 0.52) < 1e-3 and abs(w[1] - 0.52) < 1e-3 for w in drone.waypoints)
+                visited_fr = any(abs(w[0] - 1.02) < 1e-3 and abs(w[1] - 1.02) < 1e-3 for w in drone.waypoints)
+                returned_home = any(
+                    idx > 2 and abs(w[0] - 0.02) < 1e-3 and abs(w[1] - (-0.03)) < 1e-3
+                    for idx, w in enumerate(drone.waypoints)
+                )
+                self.assertTrue(visited_center)
+                self.assertTrue(visited_fr)
+                self.assertTrue(returned_home)
+
+                # Проверка отсутствия полёта боком: на каждом горизонтальном перелёте (dist_xy > 0.10)
+                # заданный yaw строго совпадает с вектором движения atan2(dy, dx)!
+                prev_x, prev_y = 0.02, -0.03
+                for wx, wy, _wz, wyaw, _wt in drone.waypoints:
+                    step_xy = math.hypot(wx - prev_x, wy - prev_y)
+                    if step_xy > 0.10:
+                        move_ang = da.wrap_angle_deg(math.degrees(math.atan2(wy - prev_y, wx - prev_x)))
+                        ang_err = abs(da.angle_diff_deg(wyaw, move_ang))
+                        self.assertLessEqual(ang_err, 1.0, f"Обнаружен полёт боком: курс {wyaw}° vs вектор {move_ang}°")
+                    prev_x, prev_y = wx, wy
 
     def test_manual_takeoff_nudge_and_watchdog_soft_land(self) -> None:
         drone = FakePioneer(yaw_deg=0.0)

@@ -1897,8 +1897,9 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
           <div class="row">
             <button type="button" class="btn ghost sm active" id="hudToggleBtn" onclick="toggleHudOverlay()" title="Показать/скрыть авиационный HUD">HUD</button>
             <button type="button" class="btn ghost sm" onclick="toggleViewportFullscreen()" title="Полноэкранный режим">⛶</button>
-            <button type="button" class="btn ghost sm" onclick="reconnectStreams()" title="Переподключить видеопотоки MAIN и OPT">↻ Переподключить потоки</button>
-            <button type="button" class="btn emerald sm" onclick="pinTrashToMap()">📸 Зафиксировать мусор на карте</button>
+            <button type="button" class="btn ghost sm" onclick="reconnectStreams()" title="Переподключить видеопотоки MAIN и OPT">↻ Потоки</button>
+            <button type="button" class="btn cyan sm" id="toolbarQuickReconnectBtn" onclick="quickReconnectDrone()" title="Автоматически подключить Mac к Wi-Fi дрона и перезапустить агент">⚡ Реконнект БПЛА</button>
+            <button type="button" class="btn emerald sm" onclick="pinTrashToMap()">📸 Зафиксировать мусор</button>
           </div>
         </div>
 
@@ -1916,8 +1917,8 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
               <span class="hud-corner tl"></span><span class="hud-corner tr"></span>
               <span class="hud-corner bl"></span><span class="hud-corner br"></span>
               <div class="hud-top-bar">
-                <span class="hud-tag" id="hudMainInfo">CAM 01 · MAIN OV13B10 · — FPS</span>
-                <span class="hud-tag" id="hudGimbalTag">ПОДВЕС −80°</span>
+                <span class="hud-tag" id="hudMainInfo">CAM 01 · MAIN КУРС И СЕТКА · — FPS</span>
+                <span class="hud-tag" id="hudGimbalTag">КУРС +10° (ПРЯМО)</span>
               </div>
               <!-- Artificial Horizon Pitch / Roll SVG -->
               <svg class="hud-center-svg" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid meet">
@@ -1947,7 +1948,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
               <span class="hud-corner bl"></span><span class="hud-corner br"></span>
               <div class="hud-top-bar">
                 <span class="hud-tag opt-tag" id="hudOptInfo">CAM 02 · OPT OV9281</span>
-                <span class="hud-tag opt-tag">−90° FIXED NADIR</span>
+                <span class="hud-tag opt-tag">−90° СКАНЕР МУСОРА</span>
               </div>
               <!-- Nadir Crosshair Reticle -->
               <svg class="hud-center-svg" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid meet">
@@ -2014,7 +2015,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
               <span>Только мусор</span>
             </label>
             <label class="switch-lbl" title="Автоматически наносить новые находки на радар клетки с дедупликацией">
-              <input type="checkbox" id="autoPin" onchange="pushVisionConfig()">
+              <input type="checkbox" id="autoPin" checked onchange="pushVisionConfig()">
               <span>Авто-пин на карту</span>
             </label>
           </div>
@@ -2068,9 +2069,14 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
               <div class="t-val" id="tileAlt">— м</div>
             </div>
             <div class="tele-tile">
-              <div class="t-lbl">Нос (Вперёд / Вправо)</div>
-              <div class="t-val" id="tilePos">0.00, 0.00 м</div>
+              <div class="t-lbl">До сетки по курсу</div>
+              <div class="t-val" id="tilePos">— м · (0.00, 0.00)</div>
             </div>
+          </div>
+
+          <div id="offlineReconnectBar" style="display:none;margin-bottom:10px;padding:9px 11px;border-radius:10px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.48);align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:11.5px;color:#fde68a;font-weight:600;">⚠ Нет связи с бортом (смена АКБ / Wi-Fi)</span>
+            <button type="button" class="btn amber sm" id="btnQuickReconnectBanner" onclick="quickReconnectDrone()">⚡ Переподключить дрон в 1 клик</button>
           </div>
 
           <div class="mission-cta-row">
@@ -2099,11 +2105,11 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
           <div class="card-hdr" style="margin-bottom:9px;">
             <div class="card-title">
               <span class="accent-bar"></span>
-              <span>Сервоподвес камеры MAIN (−80°..+30°)</span>
+              <span>Сервоподвес MAIN (+10° Прямо по курсу)</span>
             </div>
             <div class="row">
               <span class="badge emerald mono" id="servoHeartbeatBadge">СЕРВО: ГОТОВ</span>
-              <span class="badge cyan mono" id="gimbalDegBadge">−80°</span>
+              <span class="badge cyan mono" id="gimbalDegBadge">+10°</span>
             </div>
           </div>
 
@@ -2123,7 +2129,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
                 <line x1="70" y1="31" x2="88" y2="31" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/>
                 <text x="43" y="25" fill="#7ef3ff" font-size="8" font-weight="700" font-family="Montserrat, sans-serif">НОС ▶</text>
                 <!-- Articulated MAIN Camera FOV Cone pivoted at (82, 40) -->
-                <g id="svgGimbalCone" transform="translate(82, 40) rotate(80)">
+                <g id="svgGimbalCone" transform="translate(82, 40) rotate(-10)">
                   <polygon points="0,0 68,-22 68,22" fill="rgba(34,211,238,0.20)" stroke="rgba(34,211,238,0.75)" stroke-width="1.2"/>
                   <line x1="0" y1="0" x2="68" y2="0" stroke="#22d3ee" stroke-width="1.6"/>
                   <circle cx="0" cy="0" r="3.5" fill="#22d3ee"/>
@@ -2133,13 +2139,13 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
 
             <div>
               <div class="gimbal-presets">
-                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(-80)">−80° Вниз (−90° надир)</button>
-                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(-45)">−45° Обзор</button>
-                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(0)">0° Пилот (−10°)</button>
-                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(10)">+10° Горизонт</button>
+                <button type="button" class="btn cyan sm" onclick="setGimbalAngle(10)">+10° Прямо (Курс/Сетка)</button>
+                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(0)">0° Чуть вниз (−10°)</button>
+                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(-45)">−45° Диагональ</button>
+                <button type="button" class="btn ghost sm" onclick="setGimbalAngle(-80)">−80° Надир</button>
                 <button type="button" class="btn ghost sm" onclick="setGimbalAngle(30)">+30° Вверх</button>
               </div>
-              <input type="range" id="gimbalSlider" min="-80" max="30" step="1" value="-80" style="width:100%;margin-bottom:7px;"
+              <input type="range" id="gimbalSlider" min="-80" max="30" step="1" value="10" style="width:100%;margin-bottom:7px;"
                      oninput="previewGimbalAngle(Number(this.value))"
                      onchange="setGimbalAngle(Number(this.value))">
               <div class="row-between">
@@ -2160,18 +2166,51 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
             <span class="badge mono" id="zonesCountBadge">Зон: 1</span>
           </div>
 
-          <div class="nose-banner">▲ ВПЕРЁД (КУДА СМОТРИТ ПЕРЕДНЯЯ КАМЕРА ДРОНА)</div>
+          <div class="nose-banner">▲ ВПЕРЁД (НАПРАВЬТЕ НОС / ПЕРЕДНЮЮ КАМЕРУ ДРОНА В ЭТУ СТОРОНУ)</div>
+
+          <!-- Arbitrary Launch Point Selector -->
+          <div style="margin:8px 0;padding:9px 10px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.34);">
+            <div class="row-between" style="margin-bottom:6px;">
+              <span style="font-size:11.5px;font-weight:700;color:#a7f3d0;">📍 Где стоит дрон на старте (не обязательно в центре!):</span>
+              <span class="badge emerald mono" id="startPosBadge">H: (0.00, 0.00) м</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <select id="startPosSelect" style="flex:1;min-width:160px;font-size:12px;" onchange="onStartPresetChange(this.value)">
+                <option value="C">Центр клетки (0.00, 0.00)</option>
+                <option value="B">Назад — у входа (−0.55, 0.00)</option>
+                <option value="BL">Назад-Лево — угол (−0.55, −0.55)</option>
+                <option value="BR">Назад-Право — угол (−0.55, +0.55)</option>
+                <option value="L">Лево (0.00, −0.55)</option>
+                <option value="R">Право (0.00, +0.55)</option>
+                <option value="F">Вперёд (+0.55, 0.00)</option>
+                <option value="FL">Вперёд-Лево (+0.55, −0.55)</option>
+                <option value="FR">Вперёд-Право (+0.55, +0.55)</option>
+                <option value="CUSTOM">Своя точка на радаре</option>
+              </select>
+              <button type="button" class="btn ghost sm" id="pickStartBtn" onclick="togglePickStartMode()" title="Кликните в любое место радара (или Shift+Клик), чтобы указать где стоит дрон">
+                🎯 Клик на радаре
+              </button>
+            </div>
+          </div>
 
           <div class="radar-canvas-wrap">
             <canvas id="cageRadarCanvas" width="360" height="360"></canvas>
           </div>
 
+          <!-- Turn-In-Place Nose-First Toggle -->
+          <div class="row-between" style="margin-bottom:8px;padding:7px 10px;border-radius:9px;background:rgba(34,211,238,0.08);border:1px solid rgba(34,211,238,0.28);">
+            <label class="switch-lbl" title="Дрон никогда не летит боком или задом: долетает передом до точки у сетки, разворачивается на месте камерой MAIN (+10°) к следующей цели и летит передом, пока OPT (-90°) снизу сканирует мусор">
+              <input type="checkbox" id="noseFirstToggle" checked>
+              <span style="font-size:11.5px;">🧭 Всегда лететь ПЕРЕДОМ (разворот на месте у сетки)</span>
+            </label>
+          </div>
+
           <!-- Presets -->
           <div class="row" style="margin-bottom:8px;justify-content:center;">
-            <button type="button" class="btn ghost sm" onclick="applyZonePreset('center')">Центр (тест посадки)</button>
-            <button type="button" class="btn ghost sm" onclick="applyZonePreset('cross5')">Крест 5 зон</button>
-            <button type="button" class="btn ghost sm" onclick="applyZonePreset('square5')">Квадрат 5 зон</button>
+            <button type="button" class="btn cyan sm" onclick="applyZonePreset('patrol')">🛡 Патруль от сетки к сетке</button>
             <button type="button" class="btn ghost sm" onclick="applyZonePreset('snake9')">Змейка 9 зон</button>
+            <button type="button" class="btn ghost sm" onclick="applyZonePreset('cross5')">Крест 5 зон</button>
+            <button type="button" class="btn ghost sm" onclick="applyZonePreset('center')">1 зона (тест)</button>
           </div>
 
           <!-- 9 Clickable Nose-Aligned Zones -->
@@ -2488,6 +2527,18 @@ const NOSE_ZONES = [
   { id: 'BR', name: 'Назад-Право',  short: 'Назад-Право',  fwd: -0.50, right:  0.50, x:  0.50, y: -0.50 },
 ];
 
+const START_PRESETS = {
+  C:  { fwd:  0.00, right:  0.00, label: 'Центр (0, 0)' },
+  B:  { fwd: -0.55, right:  0.00, label: 'Назад — у входа' },
+  BL: { fwd: -0.55, right: -0.55, label: 'Назад-Лево' },
+  BR: { fwd: -0.55, right:  0.55, label: 'Назад-Право' },
+  L:  { fwd:  0.00, right: -0.55, label: 'Лево' },
+  R:  { fwd:  0.00, right:  0.55, label: 'Право' },
+  F:  { fwd:  0.55, right:  0.00, label: 'Вперёд' },
+  FL: { fwd:  0.55, right: -0.55, label: 'Вперёд-Лево' },
+  FR: { fwd:  0.55, right:  0.55, label: 'Вперёд-Право' },
+};
+
 const state = {
   activeTab: 'connect',
   camLayout: 'split',
@@ -2496,6 +2547,10 @@ const state = {
   streamsAttached: false,
   mainFallbackTried: false,
   selectedZones: ['C'],
+  startPos: { fwd: 0.00, right: 0.00, preset: 'C' },
+  startPosDirtyLocally: false,
+  pickingStartPos: false,
+  hoverWorldPt: null,
   activeZoneName: '',
   hoveredZoneId: null,
   wifiNetworks: [],
@@ -2508,10 +2563,10 @@ const state = {
   lastPinnedSig: '',
   archiveRun: null,
   // Live drone pose for smooth 30fps radar rendering
-  droneTarget: { fwd: 0, right: 0, z: 0, yaw: 0, roll: 0, pitch: 0, connected: false, inSky: false },
-  droneRender: { fwd: 0, right: 0, yaw: 0 },
+  droneTarget: { fwd: 0, right: 0, z: 0, yaw: 0, relHeading: 0, netAheadM: 1.5, roll: 0, pitch: 0, connected: false, inSky: false },
+  droneRender: { fwd: 0, right: 0, yaw: 0, relHeading: 0 },
   trail: [],
-  gimbalAngle: -80,
+  gimbalAngle: 10,
 };
 
 /* -------------------- Non-blocking Animated Toasts -------------------- */
@@ -2753,6 +2808,110 @@ async function connectWifiThenBootstrap(ssid) {
   } catch (err) {
     appendConnLog(`Сбой запроса Wi-Fi: ${err}`);
     showToast('Ошибка сети', String(err), 'err');
+  }
+}
+
+async function quickReconnectDrone() {
+  const b1 = document.getElementById('toolbarQuickReconnectBtn');
+  const b2 = document.getElementById('btnQuickReconnectBanner');
+  [b1, b2].forEach(b => { if (b) b.disabled = true; });
+  if (b2) b2.textContent = '⏳ Поиск БПЛА в Wi-Fi и запуск камер...';
+  showToast('⚡ Авто-переподключение БПЛА', 'Подключаю Mac к Wi-Fi дрона и запускаю агент + 2 камеры...', 'info', 5000);
+  appendConnLog('Запуск авто-переподключения БПЛА после смены АКБ...');
+  try {
+    const wifiPass = document.getElementById('wifiPass')?.value || 'geoscan123';
+    const sshPass = document.getElementById('sshPass')?.value || 'geoscan123';
+    const res = await apiJson('/api/drone/quick_reconnect', 'POST', { wifi_pass: wifiPass, ssh_pass: sshPass });
+    if (!res.ok) {
+      appendConnLog(`Ошибка авто-реконнекта: ${res.error || 'борт не найден'}`);
+      showToast('Не удалось подключиться', res.error || 'Проверьте, что аккумулятор вставлен и дрон мигает', 'err', 5500);
+      return;
+    }
+    const ssidInfo = res.ssid ? ` (${res.ssid})` : '';
+    appendConnLog(`Борт переподключён${ssidInfo}! Камеры и агент активны.`);
+    showToast('БПЛА снова на связи ✓', `Подключено${ssidInfo} · Потоки MAIN и OPT обновлены`, 'ok', 4200);
+    // Синхронизируем выбранную точку старта на свежезапущенный борт
+    await pushStartPointToDrone(true);
+    reconnectStreams(true);
+    await pollLiveState();
+  } catch (err) {
+    showToast('Сбой переподключения', String(err), 'err');
+  } finally {
+    [b1, b2].forEach(b => { if (b) b.disabled = false; });
+    if (b2) b2.textContent = '⚡ Переподключить дрон в 1 клик';
+  }
+}
+
+function updateStartPosUi() {
+  const sf = Number(state.startPos.fwd || 0);
+  const sr = Number(state.startPos.right || 0);
+  const badge = document.getElementById('startPosBadge');
+  if (badge) {
+    badge.textContent = `H: (${sf >= 0 ? '+' : ''}${sf.toFixed(2)}, ${sr >= 0 ? '+' : ''}${sr.toFixed(2)}) м`;
+  }
+  const sel = document.getElementById('startPosSelect');
+  if (sel && sel.value !== state.startPos.preset) {
+    sel.value = state.startPos.preset;
+  }
+  const pickBtn = document.getElementById('pickStartBtn');
+  if (pickBtn) {
+    pickBtn.classList.toggle('active', state.pickingStartPos);
+    pickBtn.textContent = state.pickingStartPos ? '🎯 Кликните на радар...' : '🎯 Клик на радаре';
+  }
+}
+
+async function pushStartPointToDrone(silent = false) {
+  const fwd = Number(state.startPos.fwd.toFixed(3));
+  const right = Number(state.startPos.right.toFixed(3));
+  if (!state.droneTarget.inSky) {
+    state.droneTarget.fwd = fwd;
+    state.droneTarget.right = right;
+  }
+  try {
+    const res = await apiJson('/api/drone/flight/start_point', 'POST', {
+      fwd,
+      right,
+      start_pos: { fwd, right },
+    });
+    if (!silent && res.ok) {
+      showToast(
+        'Точка старта установлена 📍',
+        `Старт и посадка: fwd=${fwd >= 0 ? '+' : ''}${fwd.toFixed(2)} м, right=${right >= 0 ? '+' : ''}${right.toFixed(2)} м`,
+        'ok',
+        2600
+      );
+    }
+  } catch {
+    // will also be sent inside /api/drone/mission/start payload
+  }
+}
+
+function setArbitraryStartPos(fwd, right, presetKey = 'CUSTOM', notify = true) {
+  const cf = Math.max(-0.85, Math.min(0.85, Number(fwd) || 0));
+  const cr = Math.max(-0.85, Math.min(0.85, Number(right) || 0));
+  state.startPos = { fwd: cf, right: cr, preset: presetKey };
+  state.startPosDirtyLocally = true;
+  state.pickingStartPos = false;
+  updateStartPosUi();
+  pushStartPointToDrone(!notify);
+}
+
+function onStartPresetChange(val) {
+  if (val === 'CUSTOM') {
+    togglePickStartMode(true);
+    return;
+  }
+  const p = START_PRESETS[val];
+  if (p) {
+    setArbitraryStartPos(p.fwd, p.right, val, true);
+  }
+}
+
+function togglePickStartMode(forceOn = null) {
+  state.pickingStartPos = forceOn !== null ? Boolean(forceOn) : !state.pickingStartPos;
+  updateStartPosUi();
+  if (state.pickingStartPos) {
+    showToast('Укажите точку старта 🎯', 'Кликните на радаре 3×3 м в то место клетки, куда вы поставили дрон', 'info', 3400);
   }
 }
 
@@ -3185,7 +3344,7 @@ function previewGimbalAngle(deg) {
   state.gimbalAngle = clamped;
   const txt = `${clamped > 0 ? '+' : ''}${clamped}°`;
   document.getElementById('gimbalDegBadge').textContent = txt;
-  document.getElementById('hudGimbalTag').textContent = `ПОДВЕС ${txt}`;
+  document.getElementById('hudGimbalTag').textContent = clamped >= -15 ? `КУРС ${txt} (ПРЯМО)` : `ПОДВЕС ${txt}`;
   document.getElementById('gimbalSlider').value = String(clamped);
   // In SVG coordinates (+X right, +Y down), negative gimbal pitch (-80° down) rotates clockwise (+80°)
   const svgCone = document.getElementById('svgGimbalCone');
@@ -3295,12 +3454,15 @@ function toggleZoneSelection(zoneId) {
 function applyZonePreset(preset) {
   if (preset === 'center') {
     state.selectedZones = ['C'];
+  } else if (preset === 'patrol') {
+    // Прямо к передней сетке -> разворот на месте вдоль всех 4 сеток -> проход через центр -> возврат на старт
+    state.selectedZones = ['F', 'FR', 'BR', 'BL', 'FL', 'C'];
   } else if (preset === 'cross5') {
     state.selectedZones = ['C', 'F', 'R', 'B', 'L'];
   } else if (preset === 'square5') {
     state.selectedZones = ['C', 'FL', 'FR', 'BR', 'BL'];
   } else if (preset === 'snake9') {
-    state.selectedZones = ['C', 'FL', 'F', 'FR', 'R', 'BR', 'B', 'BL', 'L'];
+    state.selectedZones = ['FL', 'F', 'FR', 'R', 'C', 'L', 'BL', 'B', 'BR'];
   }
   renderZoneMatrix();
 }
@@ -3345,17 +3507,27 @@ function applyZonePreset(preset) {
   canvas.addEventListener('pointermove', e => {
     const rect = canvas.getBoundingClientRect();
     const w = pxToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width);
+    state.hoverWorldPt = {
+      fwd: Math.max(-0.85, Math.min(0.85, w.fwd)),
+      right: Math.max(-0.85, Math.min(0.85, w.right)),
+    };
     const z = findNearestZone(w.fwd, w.right);
     state.hoveredZoneId = z ? z.id : null;
+    canvas.style.cursor = (state.pickingStartPos || e.shiftKey) ? 'crosshair' : 'pointer';
   });
 
   canvas.addEventListener('pointerleave', () => {
     state.hoveredZoneId = null;
+    state.hoverWorldPt = null;
   });
 
   canvas.addEventListener('click', e => {
     const rect = canvas.getBoundingClientRect();
     const w = pxToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width);
+    if (state.pickingStartPos || e.shiftKey) {
+      setArbitraryStartPos(w.fwd, w.right, 'CUSTOM', true);
+      return;
+    }
     const z = findNearestZone(w.fwd, w.right);
     if (z) toggleZoneSelection(z.id);
   });
@@ -3451,21 +3623,69 @@ function applyZonePreset(preset) {
     }
     ctx.textAlign = 'left';
 
-    // Planned Route Polyline
-    if (state.selectedZones.length > 1) {
+    // Planned Route Polyline: H СТАРТ -> Selected Zones -> H СТАРТ
+    if (state.selectedZones.length > 0) {
+      const [hx0, hy0] = worldToPx(state.startPos.fwd, state.startPos.right, S);
       ctx.save();
-      ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.58)';
       ctx.lineWidth = 1.8;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      state.selectedZones.forEach((id, i) => {
+      ctx.moveTo(hx0, hy0);
+      state.selectedZones.forEach(id => {
         const z = NOSE_ZONES.find(item => item.id === id);
         if (!z) return;
         const [px, py] = worldToPx(z.fwd, z.right, S);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+        ctx.lineTo(px, py);
       });
+      ctx.lineTo(hx0, hy0);
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // Launch Pad Marker (H СТАРТ — Arbitrary Start & Soft-Landing Point)
+    {
+      const [hx, hy] = worldToPx(state.startPos.fwd, state.startPos.right, S);
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.24)';
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#10b981';
+      ctx.stroke();
+      // Small forward nose tick on H pad
+      ctx.beginPath();
+      ctx.moveTo(0, -16);
+      ctx.lineTo(4, -10);
+      ctx.lineTo(-4, -10);
+      ctx.closePath();
+      ctx.fillStyle = '#34d399';
+      ctx.fill();
+      ctx.font = '800 9px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#ecfdf5';
+      ctx.textAlign = 'center';
+      ctx.fillText('H', 0, 3);
+      ctx.font = '700 8px "Montserrat", sans-serif';
+      ctx.fillStyle = '#6ee7b7';
+      ctx.fillText('СТАРТ', 0, 21);
+      ctx.restore();
+    }
+
+    // Crosshair Preview when picking arbitrary Start Point
+    if (state.pickingStartPos && state.hoverWorldPt) {
+      const [px, py] = worldToPx(state.hoverWorldPt.fwd, state.hoverWorldPt.right, S);
+      ctx.save();
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(px, py, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#a7f3d0';
+      ctx.fillText(`(${state.hoverWorldPt.fwd.toFixed(2)}, ${state.hoverWorldPt.right.toFixed(2)})`, px + 14, py - 6);
       ctx.restore();
     }
 
@@ -3507,26 +3727,48 @@ function applyZonePreset(preset) {
       ctx.restore();
     }
 
-    // Smoothly interpolate Live Drone Icon
+    // Smoothly interpolate Live Drone Position & Nose Heading (CCW degrees: +90 = left, -90 = right)
     state.droneRender.fwd += (state.droneTarget.fwd - state.droneRender.fwd) * 0.18;
     state.droneRender.right += (state.droneTarget.right - state.droneRender.right) * 0.18;
-    const [dx, dy] = worldToPx(
-      Math.max(-1.45, Math.min(1.45, state.droneRender.fwd)),
-      Math.max(-1.45, Math.min(1.45, state.droneRender.right)),
-      S
-    );
+    const hDiff = ((state.droneTarget.relHeading - state.droneRender.relHeading + 180) % 360 + 360) % 360 - 180;
+    state.droneRender.relHeading += hDiff * 0.22;
+
+    const curF = Math.max(-1.45, Math.min(1.45, state.droneRender.fwd));
+    const curR = Math.max(-1.45, Math.min(1.45, state.droneRender.right));
+    const [dx, dy] = worldToPx(curF, curR, S);
+
+    // Draw live laser line along current MAIN camera sightline to cage net wall
+    const hRad = (state.droneRender.relHeading * Math.PI) / 180;
+    const netD = Math.max(0.15, Math.min(3.2, Number(state.droneTarget.netAheadM || 1.5)));
+    const wallF = Math.max(-1.5, Math.min(1.5, curF + Math.cos(hRad) * netD));
+    const wallR = Math.max(-1.5, Math.min(1.5, curR - Math.sin(hRad) * netD));
+    const [wx, wy] = worldToPx(wallF, wallR, S);
+    ctx.save();
+    ctx.strokeStyle = netD <= 0.72 ? 'rgba(239, 68, 68, 0.72)' : (netD <= 0.96 ? 'rgba(245, 158, 11, 0.65)' : 'rgba(34, 211, 238, 0.36)');
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(dx, dy);
+    ctx.lineTo(wx, wy);
+    ctx.stroke();
+    ctx.fillStyle = netD <= 0.72 ? '#fca5a5' : '#7ef3ff';
+    ctx.font = '700 8.5px "JetBrains Mono", monospace';
+    ctx.fillText(`${netD.toFixed(2)}м`, (dx + wx) * 0.5 + 4, (dy + wy) * 0.5 - 3);
+    ctx.restore();
 
     ctx.save();
     ctx.translate(dx, dy);
-    // Forward Camera FOV Cone (pointing UP towards ▲ ВПЕРЁД)
-    const coneGrad = ctx.createLinearGradient(0, 0, 0, -34);
-    coneGrad.addColorStop(0, 'rgba(34, 211, 238, 0.36)');
+    // Canvas rotation: 0° = UP, +90° CCW (left) = -PI/2, -90° CW (right) = +PI/2
+    ctx.rotate(-hRad);
+    // Forward Camera MAIN (+10°) FOV Cone rotating with drone's nose!
+    const coneGrad = ctx.createLinearGradient(0, 0, 0, -40);
+    coneGrad.addColorStop(0, 'rgba(34, 211, 238, 0.44)');
     coneGrad.addColorStop(1, 'rgba(34, 211, 238, 0.0)');
     ctx.fillStyle = coneGrad;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(-17, -34);
-    ctx.lineTo(17, -34);
+    ctx.lineTo(-19, -40);
+    ctx.lineTo(19, -40);
     ctx.closePath();
     ctx.fill();
 
@@ -3570,15 +3812,30 @@ async function startZoneMission() {
   const zones = state.selectedZones.map(id => NOSE_ZONES.find(z => z.id === id)).filter(Boolean);
   const altitude_m = Number(document.getElementById('missionAltInput').value) || 1.3;
   const hover_s = Number(document.getElementById('missionHoverInput').value) || 2.5;
+  const nose_first = Boolean(document.getElementById('noseFirstToggle')?.checked ?? true);
+  // В режиме «Всегда лететь ПЕРЕДОМ» если пользователь случайно оставил подвес -80° вниз, поднимаем в +10° по курсу!
+  if (nose_first && state.gimbalAngle < -25) {
+    previewGimbalAngle(10);
+  }
   const gimbal_deg = state.gimbalAngle;
+  const start_pos = {
+    fwd: Number(state.startPos.fwd.toFixed(3)),
+    right: Number(state.startPos.right.toFixed(3)),
+  };
 
-  showToast('Запуск полётной миссии', `Зон: ${zones.length} · Высота: ${altitude_m.toFixed(1)} м`, 'info');
+  showToast(
+    'Запуск полётной миссии ▶',
+    `Старт (${start_pos.fwd >= 0 ? '+' : ''}${start_pos.fwd.toFixed(2)}, ${start_pos.right >= 0 ? '+' : ''}${start_pos.right.toFixed(2)}) · ${nose_first ? 'Передом (MAIN +10° курс, OPT −90° мусор)' : 'Фикс. курс'}`,
+    'info'
+  );
   try {
     const res = await apiJson('/api/drone/mission/start', 'POST', {
       zones,
       altitude_m,
       hover_s,
       gimbal_deg,
+      start_pos,
+      nose_first,
     });
     if (!res.ok) {
       showToast('Старт отклонён', res.error || 'Проверьте готовность борта', 'err');
@@ -3605,9 +3862,13 @@ async function triggerSoftLanding() {
 }
 
 async function manualTakeoff() {
+  const start_pos = {
+    fwd: Number(state.startPos.fwd.toFixed(3)),
+    right: Number(state.startPos.right.toFixed(3)),
+  };
   showToast('Ручной взлёт', 'Команда взлёта на высоту 1.20 м...', 'info');
   try {
-    const res = await apiJson('/api/drone/flight/takeoff', 'POST', { altitude_m: 1.2 });
+    const res = await apiJson('/api/drone/flight/takeoff', 'POST', { altitude_m: 1.2, start_pos });
     if (!res.ok) {
       showToast('Взлёт отклонён', res.error || 'Проверьте связь и заряд АКБ', 'err');
     } else {
@@ -3712,8 +3973,19 @@ async function pollLiveState() {
       modeBadge.className = 'badge';
     }
 
+    const offBar = document.getElementById('offlineReconnectBar');
+    if (offBar) {
+      const droneOnline = isSim || Boolean(st && st.fly_state);
+      offBar.style.display = droneOnline ? 'none' : 'flex';
+    }
+
     // Drone Telemetry Update
     if (st && st.fly_state) {
+      if (!state.startPosDirtyLocally && Array.isArray(st.start_nose) && st.start_nose.length >= 2) {
+        state.startPos.fwd = Number(st.start_nose[0]) || 0;
+        state.startPos.right = Number(st.start_nose[1]) || 0;
+        updateStartPosUi();
+      }
       const bv = typeof st.battery_v === 'number' ? st.battery_v : null;
       const bt = st.battery_temp_c ?? null;
       const battStr = bv !== null ? `${bv.toFixed(2)} В${bt !== null ? ` · ${Math.round(bt)}°C` : ''}` : '— В';
@@ -3747,13 +4019,21 @@ async function pollLiveState() {
       document.getElementById('hudNadirScaleText').textContent =
         `НАДИР −90° · ToF ${tofStr} · ${navStr}`;
 
-      // Nose-aligned radar coordinates
+      // Nose-aligned radar coordinates + distance to cage net ahead
       const fwdM = nosePos ? Number(nosePos[0]) : (relPos ? Number(relPos[0]) : 0);
       const rightM = nosePos ? Number(nosePos[1]) : (relPos ? Number(relPos[1]) : 0);
-      document.getElementById('tilePos').textContent = `${fwdM >= 0 ? '+' : ''}${fwdM.toFixed(2)}, ${rightM >= 0 ? '+' : ''}${rightM.toFixed(2)} м`;
+      const relHeading = typeof st.rel_heading_deg === 'number'
+        ? st.rel_heading_deg
+        : (Number(st.yaw_deg ?? 0) - Number(st.cage_yaw0_deg ?? st.yaw0_deg ?? 0));
+      const netAhead = typeof st.net_ahead_m === 'number' ? st.net_ahead_m : null;
+      const netStr = netAhead !== null ? `${netAhead.toFixed(2)} м` : '— м';
+      document.getElementById('tilePos').textContent =
+        `${netStr} · (${fwdM >= 0 ? '+' : ''}${fwdM.toFixed(2)}, ${rightM >= 0 ? '+' : ''}${rightM.toFixed(2)})`;
 
       state.droneTarget.fwd = fwdM;
       state.droneTarget.right = rightM;
+      state.droneTarget.relHeading = relHeading;
+      if (netAhead !== null) state.droneTarget.netAheadM = netAhead;
       state.droneTarget.z = tofM ?? 0;
       state.droneTarget.connected = true;
       state.droneTarget.inSky = st.fly_state === 'IN_SKY';
@@ -3861,10 +4141,12 @@ async function pollLiveState() {
       document.getElementById('hdrYoloText').textContent = vis.yolo_enabled
         ? `${shortModel} · ${yoloMs.toFixed(0)} мс`
         : 'YOLO ВЫКЛ';
+      const fg = vis.forward_guard || null;
+      const netHud = fg && typeof fg.net_ahead_m === 'number' ? ` · СЕТКА ${fg.net_ahead_m.toFixed(2)}м` : '';
       document.getElementById('hudMainInfo').textContent =
-        `CAM 01 · MAIN OV13B10 · ${mainFps.toFixed(1)} FPS`;
+        `CAM 01 · MAIN КУРС · ${mainFps.toFixed(1)} FPS${netHud}`;
       document.getElementById('hudOptInfo').textContent =
-        `CAM 02 · OPT OV9281${optFps > 0 ? ` · ${optFps.toFixed(1)} FPS` : ''}`;
+        `CAM 02 · OPT МУСОР${optFps > 0 ? ` · ${optFps.toFixed(1)} FPS` : ''}`;
       document.getElementById('visionPerfSummary').textContent =
         `MAIN: ${mainFps.toFixed(1)} FPS${optFps > 0 ? ` · OPT: ${optFps.toFixed(1)} FPS` : ''} · YOLO: ${yoloMs.toFixed(0)} мс`;
 
@@ -4271,7 +4553,8 @@ document.addEventListener('keydown', e => {
 
 /* -------------------- Boot Sequence -------------------- */
 renderZoneMatrix();
-previewGimbalAngle(-80);
+updateStartPosUi();
+previewGimbalAngle(10);
 updateGsdCalculator();
 refreshCurrentWifi();
 scanWifiNetworks(false);

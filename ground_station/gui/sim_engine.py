@@ -39,6 +39,7 @@ class PioneerSimulator:
         self.battery_temp_c = 28.5
         self.fwd_m = 0.0
         self.right_m = 0.0
+        self.start_nose = [0.0, 0.0]
         self.z_m = 0.03
         self.vx = 0.0
         self.vy = 0.0
@@ -47,8 +48,9 @@ class PioneerSimulator:
         self.pitch_deg = 0.0
         self.yaw_deg = 0.0
         self.yaw0_deg = 0.0
-        self.gimbal_deg = -80.0
-        self.target_gimbal_deg = -80.0
+        self.gimbal_deg = 10.0
+        self.target_gimbal_deg = 10.0
+        self.nose_first_mode = True
         self.servo_holds = 1
 
         self.mission_active = False
@@ -95,7 +97,7 @@ class PioneerSimulator:
                     self.pitch_deg = round(-self.vx * 11.0, 2)
                     self.roll_deg = round((step_r / dt) * 11.0, 2)
                     eyaw = (tyaw - self.yaw_deg + 180.0) % 360.0 - 180.0
-                    self.yaw_deg += max(-2.5, min(2.5, eyaw * 0.25))
+                    self.yaw_deg = ((self.yaw_deg + max(-5.5, min(5.5, eyaw * 0.34)) + 180.0) % 360.0) - 180.0
                 else:
                     self.vx = self.vy = self.vz = 0.0
                     self.roll_deg = self.pitch_deg = 0.0
@@ -120,15 +122,35 @@ class PioneerSimulator:
         threading.Thread(target=_run, daemon=True).start()
         return {"ok": True, "sweeping": True}
 
-    def takeoff_hover(self, altitude_m: float = 1.25) -> Dict[str, Any]:
+    def set_start_point(self, fwd_m: float = 0.0, right_m: float = 0.0) -> Dict[str, Any]:
+        sf = round(max(-0.85, min(0.85, float(fwd_m))), 3)
+        sr = round(max(-0.85, min(0.85, float(right_m))), 3)
+        with self._lock:
+            self.start_nose = [sf, sr]
+            if self.fly_state == "ON_LAND" and not self.mission_active:
+                self.fwd_m = sf
+                self.right_m = sr
+                self._target_pos[0] = sf
+                self._target_pos[1] = sr
+        self.log(f"Точка старта в клетке -> fwd={sf:+.2f} м, right={sr:+.2f} м")
+        return {"ok": True, "start_nose": [sf, sr]}
+
+    def takeoff_hover(self, altitude_m: float = 1.25, start_pos: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if isinstance(start_pos, dict):
+            sf = float(start_pos.get("fwd", start_pos.get("y", self.start_nose[0])))
+            sr = float(start_pos.get("right", start_pos.get("x", self.start_nose[1])))
+            self.set_start_point(sf, sr)
         alt = max(0.85, min(1.95, float(altitude_m)))
         with self._lock:
             self._stop_ev.clear()
+            if self.fly_state == "ON_LAND":
+                self.fwd_m = self.start_nose[0]
+                self.right_m = self.start_nose[1]
             self.fly_state = "IN_SKY"
             self.mission_stage = "manual_hover"
             self._target_pos = [self.fwd_m, self.right_m, alt, self.yaw_deg]
-        self.log(f"Взлёт в режим зависания на {alt:.2f} м")
-        return {"ok": True, "altitude_m": alt}
+        self.log(f"Взлёт с ({self.start_nose[0]:+.2f}, {self.start_nose[1]:+.2f}) м на {alt:.2f} м")
+        return {"ok": True, "altitude_m": alt, "start_nose": list(self.start_nose)}
 
     def nudge(self, fwd_m: float = 0.0, right_m: float = 0.0,
               up_m: float = 0.0, yaw_deg: float = 0.0) -> Dict[str, Any]:
@@ -176,12 +198,35 @@ class PioneerSimulator:
         threading.Thread(target=self._soft_land_sim, args=("Команда СТОП",), daemon=True).start()
         return {"ok": True, "message": "Soft landing started"}
 
+    @staticmethod
+    def _cage_net_ahead(fwd_m: float, right_m: float, yaw_ccw_deg: float, half_cage_m: float = 1.50) -> float:
+        rad = math.radians(float(yaw_ccw_deg))
+        uf = math.cos(rad)
+        ur = -math.sin(rad)
+        t_best = 9.99
+        if uf > 1e-4:
+            t_best = min(t_best, (half_cage_m - fwd_m) / uf)
+        elif uf < -1e-4:
+            t_best = min(t_best, (-half_cage_m - fwd_m) / uf)
+        if ur > 1e-4:
+            t_best = min(t_best, (half_cage_m - right_m) / ur)
+        elif ur < -1e-4:
+            t_best = min(t_best, (-half_cage_m - right_m) / ur)
+        return round(max(0.05, min(4.50, t_best)), 3)
+
     def start_mission(self, zones: List[Dict[str, Any]], altitude_m: float = 1.35,
-                      hover_s: float = 2.0, gimbal_deg: float = -80.0) -> Dict[str, Any]:
+                      hover_s: float = 2.0, gimbal_deg: float = 10.0,
+                      start_pos: Optional[Dict[str, Any]] = None,
+                      nose_first: bool = True) -> Dict[str, Any]:
         if self.mission_active:
             return {"ok": False, "error": "Миссия уже выполняется"}
         if not zones:
             return {"ok": False, "error": "Выберите хотя бы одну зону"}
+        if isinstance(start_pos, dict):
+            sf = float(start_pos.get("fwd", start_pos.get("y", self.start_nose[0])))
+            sr = float(start_pos.get("right", start_pos.get("x", self.start_nose[1])))
+            self.set_start_point(sf, sr)
+        self.nose_first_mode = bool(nose_first)
         clean = []
         for z in zones:
             fwd = float(z["fwd"]) if "fwd" in z else float(z.get("y", 0.0))
@@ -192,16 +237,51 @@ class PioneerSimulator:
         hover = max(0.8, min(5.0, float(hover_s)))
         self.set_gimbal(gimbal_deg)
 
+        def _turn_and_fly_sim(tf: float, tr: float, tz: float, label: str, stage_tag: str) -> None:
+            if self._stop_ev.is_set():
+                return
+            df = tf - self.fwd_m
+            dr = tr - self.right_m
+            dist_xy = math.hypot(df, dr)
+            leg_yaw = self.yaw_deg
+            if nose_first and dist_xy >= 0.08:
+                # В FLU CCW: +fwd -> 0°, -right (влево) -> +90°, +right (вправо) -> -90°
+                leg_yaw = math.degrees(math.atan2(-dr, df))
+                err = abs((leg_yaw - self.yaw_deg + 180.0) % 360.0 - 180.0)
+                if err >= 10.0:
+                    with self._lock:
+                        self.mission_stage = f"turn_{stage_tag}"
+                        self._target_pos = [self.fwd_m, self.right_m, tz, leg_yaw]
+                    self.log(f"Разворот на месте -> курс {leg_yaw:+.0f}° лицом к [{label}]")
+                    t_turn = time.monotonic() + 2.8
+                    while time.monotonic() < t_turn and not self._stop_ev.is_set():
+                        if abs((leg_yaw - self.yaw_deg + 180.0) % 360.0 - 180.0) < 7.0:
+                            break
+                        time.sleep(0.08)
+            with self._lock:
+                self.mission_stage = stage_tag
+                self.current_zone = label
+                self._target_pos = [tf, tr, tz, leg_yaw]
+            self.log(f"Полёт ПЕРЕДОМ [{label}] -> fwd={tf:+.2f}, right={tr:+.2f} м (курс {leg_yaw:+.0f}°)")
+            t_reach = time.monotonic() + 5.5
+            while time.monotonic() < t_reach and not self._stop_ev.is_set():
+                if math.hypot(self.fwd_m - tf, self.right_m - tr) < 0.08:
+                    break
+                time.sleep(0.1)
+
         def _worker() -> None:
             self._stop_ev.clear()
             with self._lock:
+                sf0, sr0 = self.start_nose[0], self.start_nose[1]
+                self.fwd_m = sf0
+                self.right_m = sr0
                 self.mission_active = True
                 self.mission_stage = "takeoff"
                 self.zones_done = 0
                 self.zones_total = len(clean)
                 self.fly_state = "IN_SKY"
-                self._target_pos = [0.0, 0.0, alt, self.yaw0_deg]
-            self.log(f"Взлёт на {alt:.2f} м, зон в маршруте: {len(clean)}")
+                self._target_pos = [sf0, sr0, alt, self.yaw_deg]
+            self.log(f"Взлёт с точки ({sf0:+.2f}, {sr0:+.2f}) м на {alt:.2f} м (MAIN +10° курс, OPT −90° мусор)")
             t_tk = time.monotonic() + 3.0
             while time.monotonic() < t_tk and not self._stop_ev.is_set():
                 if abs(self.z_m - alt) < 0.12:
@@ -211,16 +291,7 @@ class PioneerSimulator:
             for idx, z in enumerate(clean, 1):
                 if self._stop_ev.is_set():
                     break
-                with self._lock:
-                    self.mission_stage = f"zone_{idx:02d}"
-                    self.current_zone = z["name"]
-                    self._target_pos = [z["fwd"], z["right"], alt, self.yaw0_deg]
-                self.log(f"Зона {idx}/{len(clean)} [{z['name']}] -> fwd={z['fwd']:+.2f}, right={z['right']:+.2f} м")
-                t_reach = time.monotonic() + 4.5
-                while time.monotonic() < t_reach and not self._stop_ev.is_set():
-                    if math.hypot(self.fwd_m - z["fwd"], self.right_m - z["right"]) < 0.08:
-                        break
-                    time.sleep(0.1)
+                _turn_and_fly_sim(z["fwd"], z["right"], alt, z["name"], f"zone_{idx:02d}")
                 t_hov = time.monotonic() + hover
                 while time.monotonic() < t_hov and not self._stop_ev.is_set():
                     time.sleep(0.1)
@@ -228,26 +299,27 @@ class PioneerSimulator:
                     self.zones_done = idx
 
             if not self._stop_ev.is_set():
-                with self._lock:
-                    self.mission_stage = "return_center"
-                    self.current_zone = "Возврат в центр"
-                    self._target_pos = [0.0, 0.0, min(alt, 1.15), self.yaw0_deg]
-                t_ret = time.monotonic() + 3.5
-                while time.monotonic() < t_ret and not self._stop_ev.is_set():
-                    if math.hypot(self.fwd_m, self.right_m) < 0.09:
-                        break
-                    time.sleep(0.1)
+                sf_ret, sr_ret = self.start_nose[0], self.start_nose[1]
+                ret_lbl = "Возврат в центр" if math.hypot(sf_ret, sr_ret) < 0.05 else f"Возврат на старт ({sf_ret:+.2f}, {sr_ret:+.2f})"
+                _turn_and_fly_sim(sf_ret, sr_ret, min(alt, 1.15), ret_lbl, "return_start")
             self._soft_land_sim("Завершение маршрута" if not self._stop_ev.is_set() else "Останов")
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"ok": True, "started": True, "zones": len(clean), "altitude_m": alt}
+        return {"ok": True, "started": True, "zones": len(clean), "altitude_m": alt, "nose_first": nose_first, "start_nose": list(self.start_nose)}
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
+            net_d = self._cage_net_ahead(self.fwd_m, self.right_m, self.yaw_deg)
             return {
                 "agent_version": "v3-dualcam-softland",
                 "is_simulator": True,
                 "soft_land": True,
+                "arbitrary_start_fix": True,
+                "nose_first_fix": True,
+                "nose_first_mode": self.nose_first_mode,
+                "start_nose": list(self.start_nose),
+                "rel_heading_deg": round(self.yaw_deg, 1),
+                "net_ahead_m": net_d,
                 "fly_state": self.fly_state,
                 "battery_v": round(self.battery_v, 2),
                 "battery_temp_c": round(self.battery_temp_c, 1),
@@ -394,6 +466,13 @@ class PioneerSimulator:
         tex = self._ensure_floor_texture()
         st = self.get_status()
         fwd, right, z = st["nose_position"]
+        yaw_deg = float(st["yaw_deg"])
+        yaw_rad = math.radians(yaw_deg)
+        # Единичные векторы текущего направления НОСА (uf, ur) и ПРАВОГО БОРТА (rf, rr) в клетке
+        uf, ur = math.cos(yaw_rad), -math.sin(yaw_rad)
+        rf, rr = math.sin(yaw_rad), math.cos(yaw_rad)
+        dist_to_wall = float(st.get("net_ahead_m") or self._cage_net_ahead(fwd, right, yaw_deg))
+
         gimbal = st["gimbal_deg"]  # -80 = вниз, +10 = горизонт, +30 = вверх
         # Переводим угол Геоскан (-80..+30) в физический наклон вниз от горизонта:
         # по документации Геоскан: +10 -> 0° (горизонт), 0 -> 10° вниз, -80 -> 90° вниз!
@@ -405,21 +484,20 @@ class PioneerSimulator:
         # Строка горизонта на кадре
         horizon_y = int(round(H / 2.0 - (depression_deg / (fov_v / 2.0)) * (H / 2.0)))
 
-        # Верхняя часть (потолок/сетка клетки 3x3x3 м)
+        # Верхняя часть (потолок/сетка клетки 3x3x3 м строго по текущему курсу yaw_deg!)
         top_end = max(0, min(H, horizon_y + 18))
         if top_end > 0:
             img[:top_end] = (34, 24, 18)
-            # Рисуем ромбовидную защитную сетку клетки впереди!
-            dist_to_wall = max(0.25, 1.50 - fwd)
-            grid_step = max(14, min(70, int(28.0 / dist_to_wall)))
-            net_col = (70, 95, 125) if dist_to_wall > 0.75 else (70, 85, 225)
-            for k in range(-H, W + H, grid_step):
+            grid_step = max(12, min(70, int(28.0 / max(0.25, dist_to_wall))))
+            net_col = (70, 95, 125) if dist_to_wall > 0.92 else ((55, 175, 245) if dist_to_wall > 0.68 else (70, 85, 235))
+            phase = int((yaw_deg * 3.0) % grid_step)
+            for k in range(-H + phase, W + H, grid_step):
                 cv2.line(img, (k, 0), (k + top_end, top_end), net_col, 1, cv2.LINE_AA)
                 cv2.line(img, (k, top_end), (k + top_end, 0), net_col, 1, cv2.LINE_AA)
-            cv2.putText(img, f"CAGE NET AHEAD: {dist_to_wall:.2f} m", (16, max(24, min(top_end - 12, 46))),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (140, 210, 255), 1, cv2.LINE_AA)
+            cv2.putText(img, f"NET AHEAD: {dist_to_wall:.2f}m | YAW {yaw_deg:+.0f} deg", (16, max(24, min(top_end - 12, 46))),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.53, (140, 210, 255), 1, cv2.LINE_AA)
 
-        # Проекция пола клетки в нижнюю часть кадра
+        # Проекция пола клетки в нижнюю часть кадра с учётом поворота курса (uf, ur)
         dets = []
         floor_y0 = max(0, horizon_y + 4)
         if floor_y0 < H - 15 and depression_deg > -15.0:
@@ -438,11 +516,16 @@ class PioneerSimulator:
             def m2px_f(f_m: float, r_m: float) -> List[float]:
                 return [600.0 + r_m * ppm, 600.0 - f_m * ppm]
 
+            def body_to_world(d_fwd: float, d_rgt: float) -> List[float]:
+                wf = fwd + d_fwd * uf + d_rgt * rf
+                wr = right + d_fwd * ur + d_rgt * rr
+                return m2px_f(wf, wr)
+
             src = np.float32([
-                m2px_f(fwd + d_far, right - w_far),
-                m2px_f(fwd + d_far, right + w_far),
-                m2px_f(fwd + d_near, right + w_near),
-                m2px_f(fwd + d_near, right - w_near),
+                body_to_world(d_far, -w_far),
+                body_to_world(d_far, w_far),
+                body_to_world(d_near, w_near),
+                body_to_world(d_near, -w_near),
             ])
             dst = np.float32([[0, floor_y0], [W, floor_y0], [W, H], [0, H]])
             M = cv2.getPerspectiveTransform(src, dst)

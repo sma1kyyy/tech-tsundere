@@ -37,9 +37,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 AGENT_VERSION = "v3-dualcam-softland"
 
-MAX_XY_GUARD_M = 1.00
+MAX_XY_GUARD_M = 1.05
 MAX_Z_GUARD_M = 2.20
 ZONE_MAX_OFFSET_M = 0.60
+START_MAX_OFFSET_M = 0.85
 MIN_TAKEOFF_BATTERY_V = 7.50
 SOFT_LAND_STAGE_Z_M = 0.55
 SOFT_LAND_SPEED_MPS = 0.25
@@ -47,7 +48,10 @@ CRUISE_SPEED_MPS = 0.25
 
 GIMBAL_MIN_DEG = -80.0
 GIMBAL_MAX_DEG = 30.0
+GIMBAL_FORWARD_DEG = 10.0  # +10° серво = 0° строго прямо по горизонту (курс / контроль сетки)
 SERVO_HOLD_INTERVAL_S = 0.40
+TURN_RATE_DEG_PER_S = 65.0
+MIN_TURN_IN_PLACE_DEG = 10.0
 
 MANUAL_HOVER_TIMEOUT_S = 75.0
 MANUAL_TAKEOFF_ALT_MIN_M = 0.85
@@ -78,6 +82,55 @@ def clamp(val: float, lo: float, hi: float) -> float:
     if not math.isfinite(fval):
         raise ValueError(f"Некорректное числовое значение: {val!r}")
     return max(lo, min(hi, fval))
+
+
+def wrap_angle_deg(deg: float) -> float:
+    """Нормализует угол курса в диапазон (-180.0, +180.0] градусов."""
+    d = ((float(deg) + 180.0) % 360.0) - 180.0
+    return 180.0 if d == -180.0 else d
+
+
+def angle_diff_deg(target_deg: float, current_deg: float) -> float:
+    """Кратчайшая угловая разница target - current в диапазоне (-180.0, +180.0] градусов."""
+    return wrap_angle_deg(float(target_deg) - float(current_deg))
+
+
+def compute_heading_to_point_deg(cx: float, cy: float, tx: float, ty: float, fallback_yaw_deg: float) -> float:
+    """
+    Вычисляет курс автопилота FLU (CCW, градусы), чтобы НОС дрона (+X body) и передняя камера MAIN
+    смотрели строго на целевую точку (tx, ty) из текущей точки (cx, cy).
+    """
+    vx = float(tx) - float(cx)
+    vy = float(ty) - float(cy)
+    if math.hypot(vx, vy) < 0.06:
+        return wrap_angle_deg(fallback_yaw_deg)
+    return wrap_angle_deg(math.degrees(math.atan2(vy, vx)))
+
+
+def compute_cage_net_ahead_m(
+    fwd_m: float,
+    right_m: float,
+    rel_heading_deg: float,
+    half_cage_m: float = 1.50,
+) -> float:
+    """
+    Расстояние по лучу зрения передней камеры MAIN (вдоль текущего носа дрона)
+    до ближайшей защитной сетки клетки 3.0 x 3.0 м (±1.50 м).
+    rel_heading_deg = yaw_deg - cage_yaw0_deg (CCW: +90° = влево, -90° = вправо).
+    """
+    rad = math.radians(float(rel_heading_deg))
+    uf = math.cos(rad)
+    ur = -math.sin(rad)
+    t_best = 9.99
+    if uf > 1e-4:
+        t_best = min(t_best, (half_cage_m - float(fwd_m)) / uf)
+    elif uf < -1e-4:
+        t_best = min(t_best, (-half_cage_m - float(fwd_m)) / uf)
+    if ur > 1e-4:
+        t_best = min(t_best, (half_cage_m - float(right_m)) / ur)
+    elif ur < -1e-4:
+        t_best = min(t_best, (-half_cage_m - float(right_m)) / ur)
+    return round(max(0.05, min(4.50, t_best)), 3)
 
 
 def nose_to_sdk_offset(fwd_m: float, right_m: float, yaw0_deg: float) -> Tuple[float, float]:
@@ -111,6 +164,32 @@ def sdk_offset_to_nose(dx: float, dy: float, yaw0_deg: float) -> Tuple[float, fl
     body_x = dx_f * math.cos(rad) + dy_f * math.sin(rad)
     body_y = -dx_f * math.sin(rad) + dy_f * math.cos(rad)
     return (round(body_x, 3) + 0.0, round(-body_y, 3) + 0.0)
+
+
+def normalize_start_pos(
+    start_pos: Any,
+    default: Tuple[float, float] = (0.0, 0.0),
+    max_offset_m: float = START_MAX_OFFSET_M,
+) -> Tuple[float, float]:
+    """
+    Валидирует и зажимает произвольную точку старта дрона внутри безопасного квадрата клетки
+    [-max_offset_m, +max_offset_m] м относительно физического центра клетки (0, 0).
+    Координата +fwd направлена вперёд (куда смотрит передняя камера дрона на старте), +right — вправо.
+    """
+    if start_pos is None:
+        return (round(float(default[0]), 3), round(float(default[1]), 3))
+    if isinstance(start_pos, dict):
+        raw_fwd = float(start_pos["fwd"]) if "fwd" in start_pos else float(start_pos.get("y", default[0]))
+        raw_right = float(start_pos["right"]) if "right" in start_pos else float(start_pos.get("x", default[1]))
+    elif isinstance(start_pos, (list, tuple)) and len(start_pos) >= 2:
+        raw_fwd = float(start_pos[0])
+        raw_right = float(start_pos[1])
+    else:
+        raise ValueError("start_pos должен быть объектом {'fwd': ..., 'right': ...} или списком [fwd, right]")
+    return (
+        round(clamp(raw_fwd, -max_offset_m, max_offset_m), 3) + 0.0,
+        round(clamp(raw_right, -max_offset_m, max_offset_m), 3) + 0.0,
+    )
 
 
 def normalize_zones(
@@ -153,10 +232,13 @@ def compute_nudge_target(
     right_m: float = 0.0,
     up_m: float = 0.0,
     yaw_deg: float = 0.0,
+    *,
+    cage_center: Optional[Tuple[float, float, float]] = None,
+    cage_yaw0_deg: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Рассчитывает безопасную целевую точку микро-сдвига относительно текущего положения и курса,
-    ограничивая единичный шаг и суммарное отклонение от точки взлёта home внутри клетки 3x3x3 м.
+    ограничивая единичный шаг и суммарное отклонение от центра клетки (или home) внутри клетки 3x3x3 м.
     """
     step_fwd = clamp(fwd_m, -NUDGE_STEP_XY_MAX_M, NUDGE_STEP_XY_MAX_M)
     step_right = clamp(right_m, -NUDGE_STEP_XY_MAX_M, NUDGE_STEP_XY_MAX_M)
@@ -165,13 +247,26 @@ def compute_nudge_target(
 
     step_dx, step_dy = nose_to_sdk_offset(step_fwd, step_right, cur_yaw_deg)
 
-    rel_x = clamp((cur_pos[0] + step_dx) - home[0], -NUDGE_HOME_XY_MAX_M, NUDGE_HOME_XY_MAX_M)
-    rel_y = clamp((cur_pos[1] + step_dy) - home[1], -NUDGE_HOME_XY_MAX_M, NUDGE_HOME_XY_MAX_M)
-    rel_z = clamp((cur_pos[2] + step_up) - home[2], NUDGE_HOME_Z_MIN_M, NUDGE_HOME_Z_MAX_M)
+    if cage_center is not None:
+        cyaw = float(yaw0_deg if cage_yaw0_deg is None else cage_yaw0_deg)
+        cand_dx = (cur_pos[0] + step_dx) - cage_center[0]
+        cand_dy = (cur_pos[1] + step_dy) - cage_center[1]
+        cfwd, cright = sdk_offset_to_nose(cand_dx, cand_dy, cyaw)
+        cfwd_c = clamp(cfwd, -NUDGE_HOME_XY_MAX_M, NUDGE_HOME_XY_MAX_M)
+        cright_c = clamp(cright, -NUDGE_HOME_XY_MAX_M, NUDGE_HOME_XY_MAX_M)
+        rel_x, rel_y = nose_to_sdk_offset(cfwd_c, cright_c, cyaw)
+        rel_z = clamp((cur_pos[2] + step_up) - cage_center[2], NUDGE_HOME_Z_MIN_M, NUDGE_HOME_Z_MAX_M)
+        tx = cage_center[0] + rel_x
+        ty = cage_center[1] + rel_y
+        tz = cage_center[2] + rel_z
+    else:
+        rel_x = clamp((cur_pos[0] + step_dx) - home[0], -NUDGE_HOME_XY_MAX_M, NUDGE_HOME_XY_MAX_M)
+        rel_y = clamp((cur_pos[1] + step_dy) - home[1], -NUDGE_HOME_XY_MAX_M, NUDGE_HOME_XY_MAX_M)
+        rel_z = clamp((cur_pos[2] + step_up) - home[2], NUDGE_HOME_Z_MIN_M, NUDGE_HOME_Z_MAX_M)
+        tx = home[0] + rel_x
+        ty = home[1] + rel_y
+        tz = home[2] + rel_z
 
-    tx = home[0] + rel_x
-    ty = home[1] + rel_y
-    tz = home[2] + rel_z
     new_yaw0 = float(yaw0_deg) + step_yaw
     if not math.isfinite(new_yaw0):
         raise ValueError("Некорректный целевой курс yaw0")
@@ -206,6 +301,7 @@ class DroneAgent:
         self.target_fps = fps
         self._running = True
 
+        self._last_ground_alert_ts = 0.0
         self.logs: deque[str] = deque(maxlen=50)
         self.log(f"Инициализация бортового агента ({AGENT_VERSION})...")
 
@@ -216,7 +312,8 @@ class DroneAgent:
 
         self._servo_lock = threading.Lock()
         self._servo_sweeping = threading.Event()
-        self.gimbal_deg = -80.0
+        self.gimbal_deg = GIMBAL_FORWARD_DEG  # По умолчанию +10°: MAIN всегда смотрит прямо по курсу!
+        self.nose_first_mode = True
         self.servo_ok = False
         self.servo_holds = 0
         self.servo: Any = _servo
@@ -249,6 +346,7 @@ class DroneAgent:
         self._shock_event = threading.Event()
         self._force_immediate_land = threading.Event()
         self._manual_nudge_event = threading.Event()
+        self._obstacle_brake_event = threading.Event()
         self._land_lock = threading.Lock()
         self._landing_active = False
 
@@ -268,7 +366,10 @@ class DroneAgent:
         self.last_run_id = ""
 
         self.home: Optional[Tuple[float, float, float]] = None
+        self.cage_center: Optional[Tuple[float, float, float]] = None
+        self.start_nose: Tuple[float, float] = (0.0, 0.0)
         self.yaw0 = 0.0
+        self.cage_yaw0: Optional[float] = None
         self._tele_lock = threading.Lock()
         self.telemetry: Dict[str, Any] = {
             "fly_state": "UNKNOWN",
@@ -351,6 +452,14 @@ class DroneAgent:
 
     def _on_autopilot_event(self, *args: Any, **kwargs: Any) -> None:
         ev_str = " ".join(str(a) for a in args)
+        with self._tele_lock:
+            cur_st = str(self.telemetry.get("fly_state") or "UNKNOWN")
+        if cur_st == "ON_LAND":
+            now = time.monotonic()
+            if now - self._last_ground_alert_ts >= 15.0:
+                self._last_ground_alert_ts = now
+                self.log(f"Предупреждение автопилота на земле: {ev_str or 'alert'} (проверьте заряд АКБ)")
+            return
         if "SHOCK" in ev_str or "LOW_VOLTAGE2" in ev_str:
             self._shock_event.set()
         self.log(f"СОБЫТИЕ АВТОПИЛОТА ({ev_str or 'alert'})! Выполняю безопасную посадку.")
@@ -702,15 +811,18 @@ class DroneAgent:
 
                 rel = None
                 nose_pos = None
-                home = self.home
-                yaw0 = self.yaw0
-                if pos is not None and home is not None:
-                    dx = pos[0] - home[0]
-                    dy = pos[1] - home[1]
-                    dz = round(pos[2] - home[2], 3)
+                ref = self.cage_center if self.cage_center is not None else self.home
+                cyaw = self.cage_yaw0 if self.cage_yaw0 is not None else self.yaw0
+                if pos is not None and ref is not None:
+                    dx = pos[0] - ref[0]
+                    dy = pos[1] - ref[1]
+                    dz = round(pos[2] - ref[2], 3)
                     rel = [round(dx, 3), round(dy, 3), dz]
-                    fwd_m, right_m = sdk_offset_to_nose(dx, dy, yaw0)
+                    fwd_m, right_m = sdk_offset_to_nose(dx, dy, cyaw)
                     nose_pos = [fwd_m, right_m, dz]
+                elif st == "ON_LAND":
+                    sf, sr = self.start_nose
+                    nose_pos = [round(sf, 3), round(sr, 3), 0.03]
 
                 with self._tele_lock:
                     self.telemetry = {
@@ -761,23 +873,47 @@ class DroneAgent:
             clamp(b, 0.0, 1.0),
         )
 
+    def set_start_point(self, fwd_m: float = 0.0, right_m: float = 0.0) -> Tuple[float, float]:
+        """
+        Устанавливает произвольную стартовую точку дрона внутри клетки 3.0 x 3.0 м
+        (в метрах относительно физического центра клетки: +fwd вперёд по носу, +right вправо).
+        """
+        self.start_nose = normalize_start_pos((fwd_m, right_m))
+        if not self.mission_active and not self.manual_hover_active and not self._landing_active:
+            # На земле сбрасываем предыдущую привязку, чтобы радар сразу показал новую точку старта
+            self.home = None
+            self.cage_center = None
+        self.log(f"Точка старта в клетке -> fwd={self.start_nose[0]:+.2f} м, right={self.start_nose[1]:+.2f} м")
+        return self.start_nose
+
     def get_status(self) -> Dict[str, Any]:
         with self._tele_lock:
             tele = dict(self.telemetry)
 
         pos = tele.get("position")
         home = self.home
+        ref = self.cage_center if self.cage_center is not None else home
         yaw0 = self.yaw0
-        if pos is not None and home is not None and len(pos) == 3:
-            dx = float(pos[0]) - home[0]
-            dy = float(pos[1]) - home[1]
-            dz = round(float(pos[2]) - home[2], 3)
+        cyaw = self.cage_yaw0 if self.cage_yaw0 is not None else yaw0
+        cur_yaw = float(tele.get("yaw_deg") or yaw0)
+        rel_heading = round(angle_diff_deg(cur_yaw, cyaw), 1)
+        if pos is not None and ref is not None and len(pos) == 3:
+            dx = float(pos[0]) - ref[0]
+            dy = float(pos[1]) - ref[1]
+            dz = round(float(pos[2]) - ref[2], 3)
             tele["rel_position"] = [round(dx, 3), round(dy, 3), dz]
-            fwd_m, right_m = sdk_offset_to_nose(dx, dy, yaw0)
+            fwd_m, right_m = sdk_offset_to_nose(dx, dy, cyaw)
             tele["nose_position"] = [fwd_m, right_m, dz]
+            net_ahead = compute_cage_net_ahead_m(fwd_m, right_m, rel_heading)
         else:
             tele["rel_position"] = None
-            tele["nose_position"] = None
+            if tele.get("fly_state") in ("ON_LAND", "UNKNOWN") and not self.mission_active and not self.manual_hover_active:
+                sf0, sr0 = round(self.start_nose[0], 3), round(self.start_nose[1], 3)
+                tele["nose_position"] = [sf0, sr0, 0.03]
+                net_ahead = compute_cage_net_ahead_m(sf0, sr0, 0.0)
+            else:
+                tele["nose_position"] = None
+                net_ahead = None
 
         idle_rem = (
             round(max(0.0, self.manual_hover_timeout_s - (time.monotonic() - self._last_manual_cmd_ts)), 1)
@@ -788,7 +924,13 @@ class DroneAgent:
         return {
             **tele,
             "home": [round(v, 3) for v in home] if home else None,
+            "cage_center": [round(v, 3) for v in self.cage_center] if self.cage_center else None,
+            "start_nose": [round(self.start_nose[0], 3), round(self.start_nose[1], 3)],
             "yaw0_deg": round(yaw0, 1),
+            "cage_yaw0_deg": round(cyaw, 1),
+            "rel_heading_deg": rel_heading,
+            "net_ahead_m": net_ahead,
+            "nose_first_mode": self.nose_first_mode,
             "gimbal_deg": self.gimbal_deg,
             "servo_ok": self.servo_ok,
             "servo_holds": self.servo_holds,
@@ -811,6 +953,8 @@ class DroneAgent:
             "last_run_id": self.last_run_id,
             "soft_land": True,
             "servo_int_fix": True,
+            "arbitrary_start_fix": True,
+            "nose_first_fix": True,
             "agent_version": AGENT_VERSION,
             "logs": list(self.logs),
         }
@@ -942,17 +1086,23 @@ class DroneAgent:
             return "DISARM sent"
         return f"Already {st}"
 
-    def manual_takeoff(self, altitude_m: float = 1.2) -> Dict[str, Any]:
+    def manual_takeoff(
+        self,
+        altitude_m: float = 1.2,
+        start_pos: Any = None,
+    ) -> Dict[str, Any]:
         """
-        POST /flight/takeoff {"altitude_m": 1.2}:
+        POST /flight/takeoff {"altitude_m": 1.2, "start_pos": {"fwd": 0.0, "right": 0.0}}:
         Предполётная проверка (OPT/LPS, АКБ >= 7.50 В, ON_LAND), взлёт в фоне,
-        фиксация home и yaw0 после стабилизации, выход на высоту [0.85, 1.90] м
+        фиксация home, cage_center и yaw0 после стабилизации, выход на высоту [0.85, 1.90] м
         и переход в режим manual_hover с 75-секундным watchdog-таймером автопосадки.
         """
         alt = clamp(altitude_m, MANUAL_TAKEOFF_ALT_MIN_M, MANUAL_TAKEOFF_ALT_MAX_M)
         with self.mission_lock:
             if self.mission_active or self.manual_hover_active or self._landing_active:
                 raise RuntimeError("Полёт уже выполняется! Сначала дождитесь посадки или нажмите СТОП.")
+            if start_pos is not None:
+                self.start_nose = normalize_start_pos(start_pos, default=self.start_nose)
             st = enum_name(self.drone.get_fly_state())
             if st != "ON_LAND":
                 raise RuntimeError(f"Дрон уже не на земле ({st})")
@@ -976,6 +1126,8 @@ class DroneAgent:
             self._manual_nudge_event.clear()
             self.last_error = ""
             self.home = None
+            self.cage_center = None
+            self.cage_yaw0 = None
             self.manual_hover_active = True
             self.mission_stage = "manual_takeoff"
             self.current_zone = "Ручной взлёт"
@@ -1027,8 +1179,12 @@ class DroneAgent:
             self.home = (air_pos[0], air_pos[1], ground_z)
             raw_yaw = self.drone.get_local_yaw_lps()
             self.yaw0 = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else 0.0
+            self.cage_yaw0 = self.yaw0
+            sf, sr = self.start_nose
+            sdx, sdy = nose_to_sdk_offset(sf, sr, self.cage_yaw0)
+            self.cage_center = (self.home[0] - sdx, self.home[1] - sdy, ground_z)
             self.log(
-                f"В воздухе! Ноль зафиксирован: ({self.home[0]:.2f}, {self.home[1]:.2f}), yaw0={self.yaw0:.1f}°"
+                f"В воздухе! Старт=({sf:+.2f}, {sr:+.2f}) м, home=({self.home[0]:.2f}, {self.home[1]:.2f}), yaw0={self.yaw0:.1f}°"
             )
 
             tz = self.home[2] + altitude_m
@@ -1162,7 +1318,12 @@ class DroneAgent:
                 )
                 self.home = (cur_pos[0], cur_pos[1], ground_z)
                 self.yaw0 = cur_yaw
+                self.cage_yaw0 = cur_yaw
+                sf, sr = self.start_nose
+                sdx, sdy = nose_to_sdk_offset(sf, sr, self.cage_yaw0)
+                self.cage_center = (self.home[0] - sdx, self.home[1] - sdy, ground_z)
 
+            cyaw = self.cage_yaw0 if self.cage_yaw0 is not None else self.yaw0
             plan = compute_nudge_target(
                 cur_pos=(cur_pos[0], cur_pos[1], cur_pos[2]),
                 home=self.home,
@@ -1172,6 +1333,8 @@ class DroneAgent:
                 right_m=right_m,
                 up_m=up_m,
                 yaw_deg=yaw_deg,
+                cage_center=self.cage_center,
+                cage_yaw0_deg=cyaw,
             )
             tx, ty, tz = plan["target"]
             self.yaw0 = plan["yaw0_deg"]
@@ -1196,7 +1359,7 @@ class DroneAgent:
         return {
             "target": [round(tx, 3), round(ty, 3), round(tz, 3)],
             "rel_target": [round(v, 3) for v in rel_t],
-            "nose_target": [*sdk_offset_to_nose(rel_t[0], rel_t[1], self.yaw0), round(rel_t[2], 3)],
+            "nose_target": [*sdk_offset_to_nose(rel_t[0], rel_t[1], cyaw), round(rel_t[2], 3)],
             "yaw0_deg": round(self.yaw0, 1),
             "step": {
                 "fwd_m": round(step["fwd_m"], 3),
@@ -1206,17 +1369,33 @@ class DroneAgent:
             },
         }
 
+    def trigger_obstacle_brake(self, reason: str = "Препятствие/сетка по камере MAIN") -> Dict[str, Any]:
+        """Экстренное торможение в текущей точке без отключения моторов при обнаружении сетки/препятствия спереди."""
+        self._obstacle_brake_event.set()
+        st = enum_name(self.drone.get_fly_state())
+        if st == "IN_SKY":
+            pos = finite_tuple(self.drone.get_local_position_lps(), 3)
+            if pos is not None:
+                self.drone.go_to_local_point(pos[0], pos[1], pos[2], yaw=self.yaw0, time=1)
+            self.log(f"⚠ ТОРМОЖЕНИЕ ПО КАМЕРЕ MAIN: {reason}")
+        return {"ok": True, "fly_state": st, "reason": reason}
+
     def start_mission(
         self,
         zones: List[Dict[str, Any]],
-        altitude_m: float = 1.6,
+        altitude_m: float = 1.35,
         hover_s: float = 2.0,
-        gimbal_deg: float = -80.0,
+        gimbal_deg: float = GIMBAL_FORWARD_DEG,
+        start_pos: Any = None,
+        nose_first: bool = True,
     ) -> Dict[str, Any]:
         with self.mission_lock:
             if self.mission_active or self.manual_hover_active or self._landing_active:
                 raise RuntimeError("Полёт уже выполняется! Сначала нажмите СТОП и дождитесь посадки.")
             clean_zones = normalize_zones(zones, max_offset_m=ZONE_MAX_OFFSET_M)
+            if start_pos is not None:
+                self.start_nose = normalize_start_pos(start_pos, default=self.start_nose)
+            self.nose_first_mode = bool(nose_first)
             alt = clamp(altitude_m, 0.85, 2.05)
             hover = clamp(hover_s, 0.8, 6.0)
             gimbal_clamped = clamp(gimbal_deg, GIMBAL_MIN_DEG, GIMBAL_MAX_DEG)
@@ -1225,8 +1404,11 @@ class DroneAgent:
             self.stop_event.clear()
             self._shock_event.clear()
             self._force_immediate_land.clear()
+            self._obstacle_brake_event.clear()
             self.last_error = ""
             self.home = None
+            self.cage_center = None
+            self.cage_yaw0 = None
             self.mission_active = True
             self.mission_stage = "starting"
             self.zones_done = 0
@@ -1234,12 +1416,19 @@ class DroneAgent:
             self.current_zone = ""
             self.mission_thread = threading.Thread(
                 target=self._run_mission_worker,
-                args=(clean_zones, alt, hover, gimbal_clamped),
+                args=(clean_zones, alt, hover, gimbal_clamped, self.nose_first_mode),
                 name="zone-mission",
                 daemon=True,
             )
             self.mission_thread.start()
-            return {"started": True, "zones": len(clean_zones), "altitude_m": alt}
+            return {
+                "started": True,
+                "zones": len(clean_zones),
+                "altitude_m": alt,
+                "gimbal_deg": gimbal_clamped,
+                "nose_first": self.nose_first_mode,
+                "start_nose": list(self.start_nose),
+            }
 
     def _check_safe(self, airborne: bool = True) -> Tuple[float, float, float]:
         if self.stop_event.is_set() or self.emergency.is_set():
@@ -1251,13 +1440,101 @@ class DroneAgent:
             raise RuntimeError(f"Потеряна навигация: {nav}")
         if airborne and st != "IN_SKY":
             raise RuntimeError(f"Дрон не в воздухе: {st}")
-        if self.home is not None:
-            dx, dy, dz = pos[0] - self.home[0], pos[1] - self.home[1], pos[2] - self.home[2]
-            if abs(dx) > MAX_XY_GUARD_M or abs(dy) > MAX_XY_GUARD_M:
-                raise RuntimeError(f"Выход за геофенсинг XY: ({dx:+.2f}, {dy:+.2f}) м")
+        ref = self.cage_center if self.cage_center is not None else self.home
+        if ref is not None:
+            dx, dy, dz = pos[0] - ref[0], pos[1] - ref[1], pos[2] - ref[2]
+            cyaw = self.cage_yaw0 if self.cage_yaw0 is not None else self.yaw0
+            cfwd, cright = sdk_offset_to_nose(dx, dy, cyaw)
+            if abs(cfwd) > MAX_XY_GUARD_M or abs(cright) > MAX_XY_GUARD_M:
+                raise RuntimeError(f"Выход за геофенсинг клетки XY: (fwd={cfwd:+.2f}, right={cright:+.2f}) м")
             if dz > MAX_Z_GUARD_M or dz < -0.35:
                 raise RuntimeError(f"Выход за геофенсинг Z: {dz:.2f} м")
         return (pos[0], pos[1], pos[2])
+
+    def _turn_and_fly_to(
+        self,
+        tx: float,
+        ty: float,
+        tz: float,
+        label: str,
+        stage_name: str,
+        nose_first: bool = True,
+    ) -> None:
+        """
+        Безопасный перелёт в точку (tx, ty, tz) СТРОГО ПЕРЕДОМ (Turn-Then-Fly):
+        1) Если требуется вертикальный добор высоты после взлёта — сначала выходит на высоту tz.
+        2) Если nose_first=True и горизонтальный шаг >= 0.08 м — РАЗВОРАЧИВАЕТСЯ НА МЕСТЕ лицом (камерой MAIN)
+           на точку (tx, ty), исключая полёт боком или задом в слепую зону сетки.
+        3) Летит вперёд по курсу с контролем геофенсинга и сигнала торможения от камеры MAIN.
+        """
+        cur = self._check_safe(airborne=True)
+
+        # 1. Выход на рабочую высоту на месте перед горизонтальным движением
+        dz_only = abs(cur[2] - tz)
+        horiz_dist = math.hypot(tx - cur[0], ty - cur[1])
+        if dz_only > 0.22 and horiz_dist > 0.10:
+            climb_s = max(2, min(5, math.ceil(dz_only / CRUISE_SPEED_MPS)))
+            self.drone.go_to_local_point(cur[0], cur[1], tz, yaw=self.yaw0, time=int(climb_s))
+            t_c0 = time.monotonic()
+            while time.monotonic() < t_c0 + climb_s + 1.8:
+                p = self._check_safe(airborne=True)
+                if time.monotonic() >= t_c0 + climb_s * 0.7 and abs(p[2] - tz) <= 0.14:
+                    break
+                time.sleep(0.10)
+            cur = self._check_safe(airborne=True)
+            horiz_dist = math.hypot(tx - cur[0], ty - cur[1])
+
+        # 2. Разворот на месте носом (передней камерой MAIN) строго на целевую точку
+        if nose_first and horiz_dist >= 0.08:
+            raw_yaw = self.drone.get_local_yaw_lps()
+            cur_yaw = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else self.yaw0
+            desired_yaw = compute_heading_to_point_deg(cur[0], cur[1], tx, ty, cur_yaw)
+            turn_err = abs(angle_diff_deg(desired_yaw, cur_yaw))
+            self.yaw0 = desired_yaw
+            if turn_err >= MIN_TURN_IN_PLACE_DEG:
+                turn_s = max(2, min(4, math.ceil(turn_err / TURN_RATE_DEG_PER_S)))
+                self.mission_stage = f"turn_{stage_name}"
+                self.set_led(1.0, 0.75, 0.0)
+                self.log(
+                    f"Разворот на месте -> курс {desired_yaw:+.0f}° (поворот {turn_err:.0f}°) лицом к [{label}] [{turn_s}s]"
+                )
+                self.drone.go_to_local_point(cur[0], cur[1], tz, yaw=self.yaw0, time=int(turn_s))
+                t_t0 = time.monotonic()
+                while time.monotonic() < t_t0 + turn_s + 1.8:
+                    self._check_safe(airborne=True)
+                    ry = self.drone.get_local_yaw_lps()
+                    cy_now = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                    if time.monotonic() >= t_t0 + turn_s * 0.65 and abs(angle_diff_deg(self.yaw0, cy_now)) <= 10.0:
+                        break
+                    time.sleep(0.10)
+                cur = self._check_safe(airborne=True)
+
+        # 3. Прямой перелёт передом в точку (tx, ty, tz)
+        self._obstacle_brake_event.clear()
+        self.mission_stage = stage_name
+        dist = math.dist(cur, (tx, ty, tz))
+        if dist <= 0.06:
+            return
+        travel_s = max(3, min(9, math.ceil(dist / CRUISE_SPEED_MPS)))
+        self.set_led(0.2, 0.5, 1.0)
+        self.log(
+            f"Полёт ПЕРЕДОМ -> [{label}] курс={self.yaw0:+.0f}°, SDK=({tx:+.2f}, {ty:+.2f}, {tz:.2f}) [{travel_s}s]"
+        )
+        self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(travel_s))
+
+        t_start = time.monotonic()
+        t_deadline = t_start + travel_s + 3.5
+        while time.monotonic() < t_deadline:
+            p = self._check_safe(airborne=True)
+            if self._obstacle_brake_event.is_set():
+                self._obstacle_brake_event.clear()
+                self.drone.go_to_local_point(p[0], p[1], p[2], yaw=self.yaw0, time=1)
+                self.log(f"Остановка перед сеткой/препятствием на пути к [{label}] — точка зафиксирована безопасно.")
+                time.sleep(0.5)
+                break
+            if time.monotonic() >= t_start + max(1.0, travel_s * 0.7) and math.dist(p, (tx, ty, tz)) <= 0.18:
+                break
+            time.sleep(0.10)
 
     def _run_mission_worker(
         self,
@@ -1265,6 +1542,7 @@ class DroneAgent:
         altitude_m: float,
         hover_s: float,
         gimbal_deg: float,
+        nose_first: bool = True,
     ) -> None:
         took_off = False
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
@@ -1316,42 +1594,36 @@ class DroneAgent:
                 raise TimeoutError("Таймаут подтверждения IN_SKY")
 
             time.sleep(0.8)
-            # ВАЖНО: фиксируем home XY и yaw0 ПОСЛЕ взлёта (OPT обнуляет локальные XY при взлёте!)
+            # ВАЖНО: фиксируем home XY (точку старта) и cage_center (истинный центр клетки 0,0) ПОСЛЕ взлёта!
             air_pos = self._check_safe(airborne=True)
             self.home = (air_pos[0], air_pos[1], ground_z)
             raw_yaw = self.drone.get_local_yaw_lps()
             self.yaw0 = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else 0.0
-            self.log(f"В воздухе! Ноль зафиксирован: ({self.home[0]:.2f}, {self.home[1]:.2f}), yaw0={self.yaw0:.1f}°")
+            self.cage_yaw0 = self.yaw0
+            sf, sr = self.start_nose
+            sdx, sdy = nose_to_sdk_offset(sf, sr, self.cage_yaw0)
+            self.cage_center = (self.home[0] - sdx, self.home[1] - sdy, ground_z)
+            self.log(
+                f"В воздухе! Старт=({sf:+.2f}, {sr:+.2f}) м -> центр клетки SDK=({self.cage_center[0]:+.2f}, {self.cage_center[1]:+.2f}), yaw0={self.yaw0:.1f}°"
+            )
 
-            # Облёт по выбранным зонам в системе координат НОСА дрона (строго постоянный yaw = yaw0!)
+            # Облёт по выбранным зонам относительно физического ЦЕНТРА клетки (0,0):
+            # при nose_first=True дрон всегда разворачивается на месте камерой MAIN (+10°) к цели и летит ТОЛЬКО ПЕРЕДОМ,
+            # а нижняя камера OPT (-90°) сканирует пол и мусор под дроном!
             for idx, zone in enumerate(zones, start=1):
                 fwd = float(zone["fwd"])
                 right = float(zone["right"])
                 zname = str(zone["name"])
-                dx, dy = nose_to_sdk_offset(fwd, right, self.yaw0)
+                dx, dy = nose_to_sdk_offset(fwd, right, self.cage_yaw0)
 
-                self.mission_stage = f"zone_{idx:02d}"
                 self.current_zone = zname
-                tx, ty, tz = self.home[0] + dx, self.home[1] + dy, self.home[2] + altitude_m
-                cur = self._check_safe(airborne=True)
-                dist = math.dist(cur, (tx, ty, tz))
-                travel_s = max(3, min(7, math.ceil(dist / CRUISE_SPEED_MPS)))
-                self.set_led(0.2, 0.5, 1.0)
+                tx, ty, tz = self.cage_center[0] + dx, self.cage_center[1] + dy, self.cage_center[2] + altitude_m
                 self.log(
-                    f"Зона {idx}/{len(zones)} [{zname}] нос=({fwd:+.2f}, {right:+.2f}) -> "
-                    f"SDK=({dx:+.2f}, {dy:+.2f}, {altitude_m:.2f}) [{travel_s}s]"
+                    f"Зона {idx}/{len(zones)} [{zname}] клетка=({fwd:+.2f}, {right:+.2f}) м"
                 )
-                self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(travel_s))
+                self._turn_and_fly_to(tx, ty, tz, label=zname, stage_name=f"zone_{idx:02d}", nose_first=nose_first)
 
-                t_start = time.monotonic()
-                t_deadline = t_start + travel_s + 3.5
-                while time.monotonic() < t_deadline:
-                    p = self._check_safe(airborne=True)
-                    if time.monotonic() >= t_start + max(1.0, travel_s * 0.7) and math.dist(p, (tx, ty, tz)) <= 0.18:
-                        break
-                    time.sleep(0.10)
-
-                # Зависание и синхронная съёмка с двух камер (MAIN + OPT)
+                # Зависание и синхронная съёмка с двух камер (MAIN по курсу + OPT -90° пол)
                 self.set_led(0.0, 1.0, 0.3)
                 hover_end = time.monotonic() + hover_s
                 while time.monotonic() < hover_end:
@@ -1365,21 +1637,28 @@ class DroneAgent:
                     opt_fname = f"opt_{idx:03d}.jpg"
                     (run_dir / opt_fname).write_bytes(opt_jpg)
 
+                # Для ортофотоплана пола: если MAIN смотрит прямо по горизонту (>= -25°), основным кадром пола в архиве
+                # выступает нижняя камера OPT (-90°), а обзорный кадр MAIN сохраняется как main_XXX.jpg / frame_XXX.jpg
                 if main_jpg:
                     fname = f"frame_{idx:03d}.jpg"
                     (run_dir / fname).write_bytes(main_jpg)
                     p_now = self._check_safe(airborne=True)
                     frames_meta.append({
-                        "file": fname,
+                        "file": opt_fname if (opt_fname and self.gimbal_deg >= -25.0) else fname,
+                        "main_file": fname,
                         "opt_file": opt_fname,
                         "bytes": len(main_jpg),
                         "opt_bytes": len(opt_jpg) if opt_jpg else 0,
                         "sha256": hashlib.sha256(main_jpg).hexdigest(),
                         "zone": zname,
+                        "gimbal_deg": round(self.gimbal_deg, 1),
                         "nose_target_m": [round(fwd, 3), round(right, 3), round(altitude_m, 3)],
-                        "target_room_m": [round(dx, 3), round(dy, 3), round(altitude_m, 3)],
+                        "target_room_m": [round(right, 3), round(fwd, 3), round(altitude_m, 3)],
+                        "sdk_offset_m": [round(dx, 3), round(dy, 3), round(altitude_m, 3)],
+                        "start_nose_m": [round(sf, 3), round(sr, 3)],
                         "position_m": [round(v, 3) for v in p_now],
-                        "yaw0_deg": round(self.yaw0, 1),
+                        "drone_yaw_deg": round(self.yaw0, 1),
+                        "yaw0_deg": round(self.cage_yaw0, 1),
                         "time": time.time(),
                     })
                     extra_opt = f" + {opt_fname}" if opt_fname else ""
@@ -1393,29 +1672,27 @@ class DroneAgent:
                         "opt_bytes": len(opt_jpg),
                         "sha256": hashlib.sha256(opt_jpg).hexdigest(),
                         "zone": zname,
+                        "gimbal_deg": round(self.gimbal_deg, 1),
                         "nose_target_m": [round(fwd, 3), round(right, 3), round(altitude_m, 3)],
-                        "target_room_m": [round(dx, 3), round(dy, 3), round(altitude_m, 3)],
+                        "target_room_m": [round(right, 3), round(fwd, 3), round(altitude_m, 3)],
+                        "sdk_offset_m": [round(dx, 3), round(dy, 3), round(altitude_m, 3)],
+                        "start_nose_m": [round(sf, 3), round(sr, 3)],
                         "position_m": [round(v, 3) for v in p_now],
-                        "yaw0_deg": round(self.yaw0, 1),
+                        "drone_yaw_deg": round(self.yaw0, 1),
+                        "yaw0_deg": round(self.cage_yaw0, 1),
                         "time": time.time(),
                     })
                     self.log(f"Снимок OPT {opt_fname} в зоне [{zname}] сохранён (MAIN недоступна)")
                 self.zones_done = idx
 
-            # Плавный возврат в центр (0, 0) перед мягкой посадкой
-            self.mission_stage = "return_center"
-            self.current_zone = "Возврат в центр"
-            self.set_led(1.0, 0.8, 0.0)
-            cur = self._check_safe(airborne=True)
+            # Плавный возврат на исходную точку старта (self.home) ТОЖЕ СТРОГО ПЕРЕДОМ (с разворотом на месте)
+            if math.hypot(sf, sr) < 0.05:
+                ret_label = "Возврат в центр"
+            else:
+                ret_label = f"Возврат на старт ({sf:+.2f}, {sr:+.2f})"
+            self.current_zone = ret_label
             tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.15)
-            ret_s = max(3, min(6, math.ceil(math.dist(cur, (tx, ty, tz)) / CRUISE_SPEED_MPS)))
-            self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(ret_s))
-            t_end = time.monotonic() + ret_s + 2.5
-            while time.monotonic() < t_end:
-                p = self._check_safe(airborne=True)
-                if math.dist(p, (tx, ty, tz)) <= 0.16:
-                    break
-                time.sleep(0.10)
+            self._turn_and_fly_to(tx, ty, tz, label=ret_label, stage_name="return_start", nose_first=nose_first)
 
             self.mission_stage = "complete"
             self.log("Все зоны облетены! Начинаю двухступенчатую мягкую посадку...")
@@ -1622,16 +1899,29 @@ def make_handler(agent: DroneAgent):
                 elif path == "/mission/start":
                     res = agent.start_mission(
                         zones=body.get("zones", []),
-                        altitude_m=float(body.get("altitude_m", 1.6)),
+                        altitude_m=float(body.get("altitude_m", 1.35)),
                         hover_s=float(body.get("hover_s", 2.0)),
                         gimbal_deg=float(body.get("gimbal_deg", agent.gimbal_deg)),
+                        start_pos=body.get("start_pos"),
+                        nose_first=bool(body.get("nose_first", True)),
                     )
                     self._send_json({"ok": True, **res})
                 elif path in ("/mission/stop", "/land"):
                     msg = agent.stop_and_land()
                     self._send_json({"ok": True, "message": msg})
+                elif path == "/flight/obstacle_brake":
+                    res = agent.trigger_obstacle_brake(str(body.get("reason", "Препятствие/сетка по камере MAIN")))
+                    self._send_json(res)
+                elif path == "/flight/start_point":
+                    raw_sp = body.get("start_pos") if "start_pos" in body else body
+                    sf, sr = normalize_start_pos(raw_sp, default=agent.start_nose)
+                    st_pt = agent.set_start_point(sf, sr)
+                    self._send_json({"ok": True, "start_nose": list(st_pt)})
                 elif path == "/flight/takeoff":
-                    res = agent.manual_takeoff(altitude_m=float(body.get("altitude_m", 1.2)))
+                    res = agent.manual_takeoff(
+                        altitude_m=float(body.get("altitude_m", 1.2)),
+                        start_pos=body.get("start_pos"),
+                    )
                     self._send_json({"ok": True, **res})
                 elif path == "/flight/nudge":
                     res = agent.nudge(

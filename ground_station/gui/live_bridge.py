@@ -45,7 +45,7 @@ OPENER = build_opener(ProxyHandler({}))
 
 AGENT_REQUIRED_VERSION = "v3-dualcam-softland"
 RELAY_ACTIVE_TTL_S = 4.5
-AUTO_PIN_INTERVAL_S = 1.2
+AUTO_PIN_INTERVAL_S = 0.9
 SPATIAL_NMS_RADIUS_M = 0.28
 
 DRONE_SSID_RE = re.compile(r"(pmini2|mini2|pioneer|geoscan)", re.IGNORECASE)
@@ -151,8 +151,51 @@ def discover_public_urls() -> List[str]:
     return urls
 
 
+def _macos_preferred_drone_ssids(dev: Optional[str] = None) -> List[str]:
+    """Возвращает список ранее подключавшихся на этом Mac Wi-Fi сетей дронов (в порядке недавности)."""
+    if platform.system() != "Darwin":
+        return []
+    wdev = dev or _macos_wifi_device()
+    out_ssids: List[str] = []
+    try:
+        out = subprocess.check_output(
+            ["networksetup", "-listpreferredwirelessnetworks", wdev],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        for line in out.splitlines()[1:]:
+            s = line.strip()
+            if s and DRONE_SSID_RE.search(s):
+                out_ssids.append(s)
+    except Exception:
+        pass
+    return out_ssids
+
+
 def ping_host(host: str) -> bool:
     sys_name = platform.system()
+    if sys_name == "Darwin" and host.startswith("10.42.0."):
+        # ЗАЩИТА ОТ ЛОЖНОГО ПИНГА ЧЕРЕЗ СОТОВЫЙ CGNAT (iPhone USB en7 10.0.0.0/8):
+        # Пингуем 10.42.0.1 ТОЛЬКО если Wi-Fi интерфейс en0 реально находится в подсети 10.42.0.x!
+        dev = _macos_wifi_device()
+        try:
+            out = subprocess.check_output(["ifconfig", dev], text=True, stderr=subprocess.DEVNULL, timeout=2)
+            if "inet 10.42.0." not in out:
+                return False
+        except Exception:
+            return False
+        try:
+            res = subprocess.run(
+                ["ping", "-c", "1", "-W", "800", "-b", dev, host],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.2,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
     flag = "-n" if sys_name == "Windows" else "-c"
     w_flag = "-w" if sys_name == "Windows" else "-W"
     timeout_val = "800" if sys_name in ("Darwin", "Windows") else "1"
@@ -196,9 +239,14 @@ def get_current_wifi_info() -> Dict[str, Any]:
                 timeout=2,
             )
             if "Current Wi-Fi Network:" in out:
-                info["ssid"] = out.split("Current Wi-Fi Network:", 1)[1].strip()
+                raw_ssid = out.split("Current Wi-Fi Network:", 1)[1].strip()
+                if raw_ssid and "<redacted>" not in raw_ssid.lower():
+                    info["ssid"] = raw_ssid
         except Exception:
             pass
+        if not info["ssid"] and str(info.get("ip_en0") or "").startswith("10.42.0."):
+            prefs = _macos_preferred_drone_ssids(dev)
+            info["ssid"] = prefs[0] if prefs else "PMINI2 (10.42.0.x)"
     elif sys_name == "Linux":
         try:
             out = subprocess.check_output(
@@ -306,9 +354,24 @@ def connect_wifi_network(ssid: str, password: str = "geoscan123") -> Dict[str, A
         cmd = ["networksetup", "-setairportnetwork", dev, ssid]
         if password:
             cmd.append(password)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-        if proc.returncode != 0 or "Failed" in proc.stdout or "Could not find" in proc.stdout or "Error" in proc.stdout:
-            return {"ok": False, "error": (proc.stdout + " " + proc.stderr).strip() or "Ошибка подключения Wi-Fi"}
+        last_err = ""
+        for attempt in range(3):
+            if attempt > 0:
+                time.sleep(1.3)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=22)
+            combined = (proc.stdout + " " + proc.stderr).strip()
+            if proc.returncode == 0 and not any(k in proc.stdout for k in ("Failed", "Could not find", "Error")):
+                last_err = ""
+                break
+            last_err = combined or "Ошибка подключения Wi-Fi"
+            # CoreWLAN -3938 tmpErr возникает, если радиомодуль ещё завершает предыдущий scanForNetworks
+        if last_err:
+            if "-3938" in last_err or "-3900" in last_err:
+                last_err = (
+                    f"Не подошёл пароль Wi-Fi для «{ssid}» (у каждого PMINI2-* свой пароль на QR-наклейке). "
+                    "Введите пароль от этого дрона во вкладке «Подключение» или выберите сеть дрона в меню Wi-Fi сверху на Mac — борт подхватится автоматически!"
+                )
+            return {"ok": False, "error": last_err}
         for _ in range(16):
             if ping_host("10.42.0.1"):
                 return {"ok": True, "ssid": ssid, "host": "10.42.0.1"}
@@ -358,6 +421,8 @@ class DroneBridge:
         self.agent_port = 8866
         self.ssh_user = "pioneermini"
         self.ssh_pass = "geoscan123"
+        self._last_wifi_ssid: str = ""
+        self._last_wifi_pass: str = "geoscan123"
         self._agent_proc: Optional[subprocess.Popen] = None
         self._agent_tail: deque[str] = deque(maxlen=40)
         self._lock = threading.Lock()
@@ -391,8 +456,12 @@ class DroneBridge:
         self._prev_mission_active: bool = False
         self._outbox_wake = threading.Event()
         self._closed = False
+        self._auto_bootstrapping = False
+        self._last_auto_bootstrap_ts: float = 0.0
         self._outbox_thread = threading.Thread(target=self._outbox_sync_loop, name="bridge-outbox-sync", daemon=True)
         self._outbox_thread.start()
+        self._autoboot_thread = threading.Thread(target=self._auto_bootstrap_loop, name="bridge-auto-bootstrap", daemon=True)
+        self._autoboot_thread.start()
 
         # Live Vision + Async YOLO26 state
         self._cached_devices: Optional[List[str]] = None
@@ -402,7 +471,7 @@ class DroneBridge:
         self.yolo_device: str = self._pick_default_device()
         self.yolo_conf: float = 0.30
         self.trash_only: bool = False
-        self.auto_pin: bool = False
+        self.auto_pin: bool = True
         self._last_auto_pin_ts: float = 0.0
 
         self._model: Any = None
@@ -436,6 +505,12 @@ class DroneBridge:
         self._opt_connected: bool = False
         self._stream_connected: bool = False
         self._stream_error: str = ""
+        self._forward_guard: Dict[str, Any] = {
+            "net_ahead_m": None,
+            "status": "clear",
+            "obstacle_ahead": False,
+            "obstacles": [],
+        }
 
         self._placeholder_main_jpeg: Optional[bytes] = None
         self._placeholder_opt_jpeg: Optional[bytes] = None
@@ -737,8 +812,17 @@ class DroneBridge:
                 b = float(body.get("b", 0.0))
                 self.sim.log(f"LED -> RGB({r:.1f}, {g:.1f}, {b:.1f})")
                 return {"ok": True}
+            if norm_path == "/flight/start_point":
+                raw_sp = body.get("start_pos") if isinstance(body.get("start_pos"), dict) else body
+                return self.sim.set_start_point(
+                    float(raw_sp.get("fwd", raw_sp.get("y", 0.0)) or 0.0),
+                    float(raw_sp.get("right", raw_sp.get("x", 0.0)) or 0.0),
+                )
             if norm_path == "/flight/takeoff":
-                return self.sim.takeoff_hover(float(body.get("altitude_m", 1.25)))
+                return self.sim.takeoff_hover(
+                    float(body.get("altitude_m", 1.25)),
+                    start_pos=body.get("start_pos"),
+                )
             if norm_path == "/flight/nudge":
                 return self.sim.nudge(
                     fwd_m=body["fwd_m"],
@@ -746,12 +830,17 @@ class DroneBridge:
                     up_m=body["up_m"],
                     yaw_deg=body["yaw_deg"],
                 )
+            if norm_path == "/flight/obstacle_brake":
+                self.sim.log("⚠ Торможение перед сеткой/препятствием по камере MAIN")
+                return {"ok": True}
             if norm_path == "/mission/start":
                 return self.sim.start_mission(
                     zones=body.get("zones", []),
                     altitude_m=float(body.get("altitude_m", 1.35)),
                     hover_s=float(body.get("hover_s", 2.0)),
-                    gimbal_deg=float(body.get("gimbal_deg", self.sim.gimbal_deg)),
+                    gimbal_deg=float(body.get("gimbal_deg", 10.0)),
+                    start_pos=body.get("start_pos"),
+                    nose_first=bool(body.get("nose_first", True)),
                 )
             if norm_path in ("/mission/stop", "/land"):
                 return self.sim.stop_and_land()
@@ -822,12 +911,28 @@ class DroneBridge:
         if path == "/host/wifi/scan":
             return {"ok": True, "networks": scan_wifi_networks(), "source": "mac_relay"}
         if path == "/host/wifi/connect":
-            return connect_wifi_network(str(body.get("ssid", "")), str(body.get("password", "")))
+            ssid = str(body.get("ssid", "")).strip()
+            pw = str(body.get("password", "") or "geoscan123")
+            res = connect_wifi_network(ssid, pw)
+            if res.get("ok") and ssid and DRONE_SSID_RE.search(ssid):
+                self._last_wifi_ssid = ssid
+                self._last_wifi_pass = pw
+            return res
         if path == "/host/drone/connect":
+            cur_wifi = get_current_wifi_info()
+            cur_ssid = str(cur_wifi.get("ssid") or "").strip()
+            if cur_ssid and DRONE_SSID_RE.search(cur_ssid):
+                self._last_wifi_ssid = cur_ssid
             return self.bootstrap_agent(
                 host=str(body.get("host", "10.42.0.1")),
                 ssh_user=str(body.get("ssh_user", "pioneermini")),
                 ssh_pass=str(body.get("ssh_pass", "geoscan123")),
+            )
+        if path == "/host/drone/quick_reconnect":
+            return self.quick_reconnect_local(
+                wifi_pass=str(body.get("wifi_pass", "") or self._last_wifi_pass or "geoscan123"),
+                ssh_pass=str(body.get("ssh_pass", "") or self.ssh_pass or "geoscan123"),
+                preferred_ssid=str(body.get("ssid", "") or ""),
             )
         return {"ok": False, "error": f"Unknown host command: {path}"}
 
@@ -867,6 +972,10 @@ class DroneBridge:
         return scan_wifi_networks()
 
     def connect_effective_wifi(self, ssid: str, password: str = "geoscan123") -> Dict[str, Any]:
+        if ssid and DRONE_SSID_RE.search(ssid):
+            self._last_wifi_ssid = ssid.strip()
+            if password:
+                self._last_wifi_pass = password
         if self.is_relay_receiving():
             return self._send_relay_command(
                 "/host/wifi/connect",
@@ -875,6 +984,74 @@ class DroneBridge:
                 allow_queued=False,
             )
         return connect_wifi_network(ssid, password)
+
+    def quick_reconnect_local(
+        self,
+        wifi_pass: str = "geoscan123",
+        ssh_pass: str = "geoscan123",
+        preferred_ssid: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Однокликовое переподключение к дрону (например, после замены АКБ, когда Mac ушёл на роутер):
+        1. Если 10.42.0.1 уже пингуется — сразу проверяет/запускает бортовой агент.
+        2. Иначе сканирует Wi-Fi, выбирает сохранённый или ближайший БПЛА PMINI2-*/Pioneer,
+           подключает Wi-Fi и запускает бортовой агент + обе камеры.
+        """
+        chosen_ssid = ""
+        if not ping_host(self.host):
+            nets = scan_wifi_networks()
+            visible_set = {n["ssid"] for n in nets}
+            drones = [n for n in nets if n.get("is_drone")]
+            pref = (preferred_ssid or self._last_wifi_ssid or "").strip()
+            mac_prefs = [s for s in _macos_preferred_drone_ssids() if s in visible_set]
+            if pref and pref in visible_set:
+                chosen_ssid = pref
+            elif mac_prefs:
+                # Выбираем именно тот дрон пользователя, к которому этот Mac подключался последним
+                chosen_ssid = mac_prefs[0]
+            elif drones:
+                pmini = [n for n in drones if n["ssid"].upper().startswith("PMINI2")]
+                chosen_ssid = pmini[0]["ssid"] if pmini else drones[0]["ssid"]
+            elif pref:
+                chosen_ssid = pref
+            else:
+                return {
+                    "ok": False,
+                    "error": "В эфире не найдено Wi-Fi сетей дрона PMINI2-* / Pioneer. Проверьте питание АКБ.",
+                }
+
+            wres = connect_wifi_network(chosen_ssid, wifi_pass or "geoscan123")
+            if not wres.get("ok"):
+                return {"ok": False, "ssid": chosen_ssid, "error": wres.get("error") or "Не удалось подключить Wi-Fi"}
+            self._last_wifi_ssid = chosen_ssid
+            if wifi_pass:
+                self._last_wifi_pass = wifi_pass
+        else:
+            cur_w = get_current_wifi_info()
+            chosen_ssid = str(cur_w.get("ssid") or self._last_wifi_ssid or "")
+
+        bres = self.bootstrap_agent(host=self.host, ssh_user=self.ssh_user, ssh_pass=ssh_pass or "geoscan123")
+        if chosen_ssid:
+            bres["ssid"] = chosen_ssid
+        return bres
+
+    def quick_reconnect_effective(
+        self,
+        wifi_pass: str = "geoscan123",
+        ssh_pass: str = "geoscan123",
+        ssid: str = "",
+    ) -> Dict[str, Any]:
+        if self.is_relay_receiving():
+            res = self._send_relay_command(
+                "/host/drone/quick_reconnect",
+                {"wifi_pass": wifi_pass, "ssh_pass": ssh_pass, "ssid": ssid},
+                wait_s=70.0,
+                allow_queued=False,
+            )
+            if res.get("ok"):
+                self.sim_enabled = False
+            return res
+        return self.quick_reconnect_local(wifi_pass=wifi_pass, ssh_pass=ssh_pass, preferred_ssid=ssid)
 
     def connect_effective_drone(
         self,
@@ -886,7 +1063,7 @@ class DroneBridge:
             res = self._send_relay_command(
                 "/host/drone/connect",
                 {"host": host, "ssh_user": ssh_user, "ssh_pass": ssh_pass},
-                wait_s=38.0,
+                wait_s=60.0,
                 allow_queued=False,
             )
             if res.get("ok"):
@@ -912,7 +1089,12 @@ class DroneBridge:
 
             if self.is_agent_alive():
                 cur_st = self.agent_get_json("/status")
-                if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION and cur_st.get("servo_int_fix") is True:
+                if (
+                    cur_st.get("agent_version") == AGENT_REQUIRED_VERSION
+                    and cur_st.get("servo_int_fix") is True
+                    and cur_st.get("arbitrary_start_fix") is True
+                    and cur_st.get("nose_first_fix") is True
+                ):
                     self.sim_enabled = False
                     self._direct_status = cur_st
                     self._direct_last_ts = time.time()
@@ -924,7 +1106,10 @@ class DroneBridge:
             if not agent_src.is_file():
                 return {"ok": False, "error": f"Не найден {agent_src}"}
 
-            ssh_opts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+            ssh_opts = (
+                "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+                "-o PreferredAuthentications=password -o PubkeyAuthentication=no -o LogLevel=ERROR"
+            )
             env = dict(os.environ)
             env["DRONE_PASS"] = self.ssh_pass
             env["AGENT_SRC"] = str(agent_src)
@@ -932,10 +1117,10 @@ class DroneBridge:
 
             # 1. SCP upload прямо в ~/drone_agent.py
             scp_expect = f"""
-set timeout 18
+set timeout 40
 spawn scp {ssh_opts} $env(AGENT_SRC) $env(SSH_TARGET):~/drone_agent.py
 expect {{
-  "password:" {{ send -- "$env(DRONE_PASS)\\r"; exp_continue }}
+  -re "(?i)password:" {{ send -- "$env(DRONE_PASS)\\r"; exp_continue }}
   eof
 }}
 catch wait result
@@ -947,7 +1132,7 @@ exit [lindex $result 3]
                 env=env,
                 text=True,
                 capture_output=True,
-                timeout=22,
+                timeout=45,
             )
             if proc_scp.returncode != 0:
                 return {"ok": False, "error": f"Ошибка SCP на дрон: {(proc_scp.stdout + proc_scp.stderr)[-300:]}"}
@@ -972,7 +1157,7 @@ exit [lindex $result 3]
 set timeout -1
 spawn ssh {ssh_opts} -o ServerAliveInterval=15 $env(SSH_TARGET) $env(REMOTE_CMD)
 expect {{
-  "password:" {{ send -- "$env(DRONE_PASS)\\r"; exp_continue }}
+  -re "(?i)password:" {{ send -- "$env(DRONE_PASS)\\r"; exp_continue }}
   eof
 }}
 """
@@ -1070,6 +1255,42 @@ expect {{
                     continue
         return downloaded
 
+    def _auto_bootstrap_loop(self) -> None:
+        """
+        Фоновый авто-подхват физического БПЛА: как только Mac/ПК подключился к Wi-Fi дрона (10.42.0.1 пингуется),
+        автоматически загружает и запускает актуальный бортовой агент v3-dualcam-softland без лишних кликов.
+        """
+        while not self._closed:
+            time.sleep(3.0)
+            if self._closed or self.is_relay_receiving() or self._auto_bootstrapping:
+                continue
+            if (time.monotonic() - self._last_auto_bootstrap_ts) < 18.0:
+                continue
+            try:
+                if not ping_host(self.host):
+                    continue
+                if self.is_agent_alive():
+                    st = self._direct_status or {}
+                    if (
+                        st.get("agent_version") == AGENT_REQUIRED_VERSION
+                        and st.get("servo_int_fix") is True
+                        and st.get("arbitrary_start_fix") is True
+                        and st.get("nose_first_fix") is True
+                    ):
+                        if self.sim_enabled:
+                            self.sim_enabled = False
+                        self.ensure_vision_running()
+                        continue
+                self._auto_bootstrapping = True
+                self._last_auto_bootstrap_ts = time.monotonic()
+                print(f"[DroneBridge] Обнаружен борт {self.host} в Wi-Fi — автозапуск агента и 2 камер...", flush=True)
+                res = self.bootstrap_agent(host=self.host, ssh_user=self.ssh_user, ssh_pass=self.ssh_pass)
+                print(f"[DroneBridge] Автозапуск {self.host}: ok={res.get('ok')} {res.get('error', '')}", flush=True)
+            except Exception:
+                pass
+            finally:
+                self._auto_bootstrapping = False
+
     def _outbox_sync_loop(self) -> None:
         while not self._closed:
             self._outbox_wake.wait(timeout=5.0)
@@ -1133,6 +1354,7 @@ expect {{
             opt_fps = self._opt_fps
             vis_fps = self._vision_fps
             yolo_ms = self._yolo_ms
+            fwd_guard = dict(self._forward_guard)
 
         with self._map_lock:
             pinned = list(self.live_map_items)
@@ -1144,6 +1366,7 @@ expect {{
             "opt_connected": opt_conn,
             "opt_stream_connected": opt_conn,
             "stream_error": stream_err,
+            "forward_guard": fwd_guard,
             "yolo_enabled": self.yolo_enabled,
             "target": self.yolo_target,
             "camera_target": self.yolo_target,
@@ -1237,11 +1460,41 @@ expect {{
         box_color: Tuple[int, int, int],
         tag_bg: Tuple[int, int, int],
         draw_nadir_reticle: bool = False,
+        forward_guard: Optional[Dict[str, Any]] = None,
     ) -> Any:
         import cv2
 
         canvas = frame_bgr.copy()
         h, w = canvas.shape[:2]
+
+        if forward_guard is not None:
+            cx, cy = w // 2, h // 2
+            st_kind = str(forward_guard.get("status") or "clear")
+            net_d = forward_guard.get("net_ahead_m")
+            if st_kind == "brake":
+                g_col = (70, 75, 245)  # Crimson BGR
+                g_txt = f"STOP / NET AHEAD {net_d:.2f}m" if isinstance(net_d, (int, float)) else "OBSTACLE AHEAD!"
+            elif st_kind == "turn_zone":
+                g_col = (35, 185, 250)  # Amber BGR
+                g_txt = f"NET TURN ZONE {net_d:.2f}m -> ROTATE" if isinstance(net_d, (int, float)) else "TURN ZONE"
+            else:
+                g_col = (225, 205, 40)  # Cyan BGR
+                g_txt = f"COURSE CLEAR | NET {net_d:.2f}m" if isinstance(net_d, (int, float)) else "COURSE CLEAR (+10 FWD)"
+            # Коридор безопасности курса по центру кадра MAIN
+            bw, bh = int(w * 0.22), int(h * 0.20)
+            cv2.rectangle(canvas, (cx - bw, cy - bh), (cx + bw, cy + bh), g_col, 1, cv2.LINE_AA)
+            cv2.line(canvas, (cx - 18, cy), (cx + 18, cy), g_col, 1, cv2.LINE_AA)
+            cv2.line(canvas, (cx, cy - 18), (cx, cy + 18), g_col, 1, cv2.LINE_AA)
+            cv2.putText(
+                canvas,
+                g_txt,
+                (max(12, cx - bw), min(h - 14, cy + bh + 20)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.52,
+                g_col,
+                2,
+                cv2.LINE_AA,
+            )
 
         if draw_nadir_reticle:
             cx, cy = w // 2, h // 2
@@ -1422,10 +1675,48 @@ expect {{
             enc_main: Optional[bytes] = None
             enc_opt: Optional[bytes] = None
 
+            # Определяем угол подвеса и дистанцию до сетки по курсу для навигационной камеры MAIN (+10°)
+            st_now = self._fast_cached_drone_status() or {}
+            cur_gimbal = float(st_now.get("gimbal_deg") if st_now.get("gimbal_deg") is not None else 10.0)
+            net_ahead_m = st_now.get("net_ahead_m")
+            main_is_forward = cur_gimbal >= -20.0
+
+            obs_list: List[str] = []
+            obstacle_close = False
+            if main_bgr is not None and main_is_forward:
+                mh, mw = main_bgr.shape[:2]
+                frame_area = max(1.0, float(mh * mw))
+                for d in draw_main_dets:
+                    bx1, by1, bx2, by2 = [int(v) for v in d["bbox"]]
+                    b_area = max(0.0, float(bx2 - bx1) * float(by2 - by1)) / frame_area
+                    bcx = (bx1 + bx2) * 0.5 / max(1.0, float(mw))
+                    obs_list.append(str(d.get("class", "obj")))
+                    # Крупный объект прямо по курсу в центральных 56% кадра -> близкое препятствие
+                    if b_area >= 0.16 and 0.22 <= bcx <= 0.78:
+                        obstacle_close = True
+
+            guard_status = "clear"
+            if obstacle_close or (isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.68):
+                guard_status = "brake"
+            elif isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.96:
+                guard_status = "turn_zone"
+
+            fwd_guard_obj = {
+                "net_ahead_m": round(float(net_ahead_m), 2) if isinstance(net_ahead_m, (int, float)) else None,
+                "status": guard_status,
+                "obstacle_ahead": obstacle_close,
+                "gimbal_deg": round(cur_gimbal, 1),
+                "main_role": "navigation_forward" if main_is_forward else "oblique_scan",
+                "obstacles": obs_list[:5],
+            }
+            with self._frame_lock:
+                self._forward_guard = fwd_guard_obj
+
             if main_bgr is not None:
+                role_lbl = "NAV +10 COURSE" if main_is_forward else f"GIMBAL {cur_gimbal:.0f}"
                 hud_main = (
-                    f"MAIN [{mode_label}] | {model_badge} | "
-                    f"{self._main_fps:.1f} FPS | {cur_yolo_ms:.0f} ms | dets: {len(draw_main_dets)}"
+                    f"MAIN {role_lbl} [{mode_label}] | {model_badge} | "
+                    f"{self._main_fps:.1f} FPS | obs: {len(draw_main_dets)}"
                 )
                 ann_main = self._draw_detections_and_hud(
                     main_bgr,
@@ -1434,6 +1725,7 @@ expect {{
                     box_color=(238, 211, 34),
                     tag_bg=(96, 52, 18),
                     draw_nadir_reticle=False,
+                    forward_guard=fwd_guard_obj if main_is_forward else None,
                 )
                 ok_m, jpg_m = cv2.imencode(".jpg", ann_main, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if ok_m:
@@ -1443,8 +1735,8 @@ expect {{
             if opt_bgr is not None:
                 opt_bgr = _ensure_bgr(opt_bgr)
                 hud_opt = (
-                    f"OPT -90 NADIR [{mode_label}] | {model_badge} | "
-                    f"{self._opt_fps:.1f} FPS | dets: {len(draw_opt_dets)}"
+                    f"OPT -90 TRASH SCANNER [{mode_label}] | {model_badge} | "
+                    f"{self._opt_fps:.1f} FPS | {cur_yolo_ms:.0f}ms | trash: {len(draw_opt_dets)}"
                 )
                 ann_opt = self._draw_detections_and_hud(
                     opt_bgr,
@@ -1644,21 +1936,26 @@ expect {{
                 time.sleep(0.25)
                 continue
 
-            # Auto-Pin с Spatial NMS (0.28 м) во время полёта (IN_SKY), не чаще 1 раза в 1.2 с
+            # Auto-Pin мусора с Spatial NMS (0.28 м) во время полёта (IN_SKY):
+            # Когда MAIN смотрит прямо по курсу (+10°), мусор на полу сканирует и пинит строго нижняя камера OPT (-90°)!
             if self.auto_pin and (time.monotonic() - self._last_auto_pin_ts) >= AUTO_PIN_INTERVAL_S:
+                st = self._fast_cached_drone_status()
+                cur_g = float(st.get("gimbal_deg", 10.0)) if isinstance(st, dict) and st.get("gimbal_deg") is not None else 10.0
                 with self._frame_lock:
-                    has_dets = bool(
-                        (self.yolo_target in ("main", "both") and self._detections_main)
-                        or (self.yolo_target in ("opt", "both") and self._detections_opt)
-                    )
-                if has_dets:
-                    st = self._fast_cached_drone_status()
-                    if st and st.get("fly_state") == "IN_SKY":
-                        self._last_auto_pin_ts = time.monotonic()
-                        try:
-                            self.capture_and_pin_detections(camera="auto", save_full_snapshot=False)
-                        except Exception:
-                            pass
+                    if cur_g >= -20.0 and self._opt_connected:
+                        has_dets = bool(self.yolo_target in ("opt", "both") and self._detections_opt)
+                    else:
+                        has_dets = bool(
+                            (self.yolo_target in ("main", "both") and self._detections_main)
+                            or (self.yolo_target in ("opt", "both") and self._detections_opt)
+                        )
+                if has_dets and st and st.get("fly_state") == "IN_SKY":
+                    self._last_auto_pin_ts = time.monotonic()
+                    try:
+                        pin_cam = "opt" if (cur_g >= -20.0 and self._opt_connected) else "auto"
+                        self.capture_and_pin_detections(camera=pin_cam, save_full_snapshot=False)
+                    except Exception:
+                        pass
 
             time.sleep(0.015)
 
@@ -1814,6 +2111,11 @@ expect {{
             main_dets = list(self._detections_main)
             opt_dets = list(self._detections_opt)
 
+        # Проверяем текущий угол подвеса MAIN: если MAIN смотрит прямо по горизонту (>= -20°),
+        # то для картографирования МУСОРА НА ПОЛУ в режиме "auto" берём строго нижнюю камеру OPT (-90° Надир)!
+        st_pre = self._fast_cached_drone_status()
+        pre_gimbal = float(st_pre["gimbal_deg"]) if isinstance(st_pre, dict) and st_pre.get("gimbal_deg") is not None else 10.0
+
         sources: List[Tuple[str, Any, List[Dict[str, Any]]]] = []
         if req_cam == "main":
             if main_frame is not None:
@@ -1822,11 +2124,15 @@ expect {{
             if opt_frame is not None:
                 sources.append(("opt", opt_frame, opt_dets))
         else:  # "auto" / "both"
-            if main_frame is not None and (self.yolo_target in ("main", "both") or opt_frame is None):
-                sources.append(("main", main_frame, main_dets))
-            if opt_frame is not None and (self.yolo_target in ("opt", "both") or main_frame is None):
-                if all(s[0] != "opt" for s in sources):
-                    sources.append(("opt", opt_frame, opt_dets))
+            if pre_gimbal >= -20.0 and opt_frame is not None:
+                # MAIN (+10°) работает как курсовой радар препятствий/сетки, а OPT (-90°) сканирует мусор на полу
+                sources.append(("opt", opt_frame, opt_dets))
+            else:
+                if main_frame is not None and (self.yolo_target in ("main", "both") or opt_frame is None):
+                    sources.append(("main", main_frame, main_dets))
+                if opt_frame is not None and (self.yolo_target in ("opt", "both") or main_frame is None):
+                    if all(s[0] != "opt" for s in sources):
+                        sources.append(("opt", opt_frame, opt_dets))
 
         if not sources:
             return {"ok": False, "error": "Нет активного видеокадра с камер MAIN/OPT"}
@@ -1835,12 +2141,17 @@ expect {{
         crops_dir = self.live_captures_dir / "crops"
         crops_dir.mkdir(exist_ok=True)
 
-        # Поза дрона относительно носа [fwd_m, right_m, dz] и текущий угол сервоподвеса MAIN
+        # Поза дрона относительно центра клетки [fwd_m, right_m, dz], курс и текущий угол сервоподвеса MAIN
         drone_fwd, drone_right, dz, gimbal_deg = 0.0, 0.0, 1.35, -80.0
+        delta_yaw_deg = 0.0
         st = self._fast_cached_drone_status()
         if isinstance(st, dict):
             if st.get("gimbal_deg") is not None:
                 gimbal_deg = float(st["gimbal_deg"])
+            cur_yaw = st.get("yaw_deg")
+            ref_yaw = st.get("cage_yaw0_deg", st.get("yaw0_deg"))
+            if isinstance(cur_yaw, (int, float)) and isinstance(ref_yaw, (int, float)):
+                delta_yaw_deg = float(cur_yaw) - float(ref_yaw)
             nose = st.get("nose_position")
             rel = st.get("rel_position")
             raw_z = 0.0
@@ -1889,6 +2200,11 @@ expect {{
                     continue
 
                 off_fwd, off_right = off
+                if abs(delta_yaw_deg) > 0.5:
+                    dy_rad = math.radians(delta_yaw_deg)
+                    rot_fwd = off_fwd * math.cos(dy_rad) + off_right * math.sin(dy_rad)
+                    rot_right = -off_fwd * math.sin(dy_rad) + off_right * math.cos(dy_rad)
+                    off_fwd, off_right = rot_fwd, rot_right
                 item_fwd = round(drone_fwd + off_fwd, 3)
                 item_right = round(drone_right + off_right, 3)
                 x_m = item_right
