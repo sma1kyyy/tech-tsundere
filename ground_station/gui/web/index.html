@@ -73,9 +73,33 @@
       </div>
     </header>
 
+    <!-- КОМПАКТНЫЙ СТУДИЙНЫЙ КОНТРОЛЛЕР СЦЕНЫ И CAD-ВЗРЫВА (проявляется после посадки) -->
+    <aside id="studio-pod" class="studio-pod" aria-label="Студийные режимы 3D-модели">
+      <div class="sp-group">
+        <span class="sp-lbl">СЦЕНА</span>
+        <div class="sp-segs">
+          <button type="button" class="sp-seg is-active" data-stage-theme="tactical" title="Тактический графитовый павильон">TACTICAL</button>
+          <button type="button" class="sp-seg" data-stage-theme="cyclorama" title="Светлая архитектурная циклорама">STUDIO</button>
+        </div>
+      </div>
+      <div class="sp-group">
+        <span class="sp-lbl">КОРПУС</span>
+        <div class="sp-segs">
+          <button type="button" class="sp-seg is-active" data-shell-skin="white" title="Серийный белый полимер ABS Пионер Мини 2">БЕЛЫЙ</button>
+          <button type="button" class="sp-seg" data-shell-skin="orange" title="Соревновательный оранжевый корпус Геоскан">ОРАНЖ</button>
+          <button type="button" class="sp-seg" data-shell-skin="carbon" title="Матовый карбоновый прототип">КАРБОН</button>
+        </div>
+      </div>
+      <div class="sp-group sp-explode-group">
+        <button type="button" id="btnToggleExplode" class="sp-lbl sp-lbl-btn" title="Разложить/собрать взрыв-схему БПЛА">CAD ВЗРЫВ</button>
+        <input type="range" id="rngStageExplode" class="sp-range" min="0" max="100" step="1" value="0" aria-label="Степень разборки взрыв-схемы 3D-дрона">
+        <span id="lblStageExplode" class="sp-val">0%</span>
+      </div>
+    </aside>
+
     <!-- ПОДСКАЗКА СЦЕНЫ И ИНДИКАТОР СКРОЛЛА (ненавязчивые микро-подписи после посадки) -->
     <div id="stage-hint" class="stage-hint">
-      <span>НАВЕДИТЕ ИЛИ КЛИКНИТЕ НА УЗЕЛ ДРОНА · ВРАЩЕНИЕ ЛКМ · КЛАВИШИ [1–6] · [ESC] ПОСАДКА</span>
+      <span>НАВЕДИТЕ НА УЗЕЛ ДЛЯ БЫСТРОГО ОКНА · КЛИК — ПОЛНАЯ ПАНЕЛЬ · [1–6] УЗЛЫ · [WASD] ШАГИ · [ESC] ПОСАДКА</span>
     </div>
 
     <!-- НИЖНИЙ ДОК БЫСТРОГО ПЕРЕКЛЮЧЕНИЯ УЗЛОВ (Quick-Switch Dock 1..6) -->

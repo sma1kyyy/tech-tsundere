@@ -589,14 +589,31 @@ class DroneBridge:
         return devs[0] if devs else "cpu"
 
     def _pick_default_weights(self) -> str:
-        for cand in (
-            "yolo26x_int8_openvino_model",
-            "yolo26n_int8_openvino_model",
-            "yolo26x_openvino_model",
-            "yolo26n_openvino_model",
-            "yolo26x.pt",
-            "yolo26n.pt",
-        ):
+        dev = self._pick_default_device().lower()
+        if dev.startswith("cuda"):
+            candidates = (
+                "yolo26x.pt",
+                "yolo26n.pt",
+            )
+        elif "openvino" in dev or dev.startswith("intel"):
+            candidates = (
+                "AICode/best_int8_openvino_model",
+                "yolo26n_int8_openvino_model",
+                "yolo26x_int8_openvino_model",
+                "AICode/yolo26x_int8_openvino_model",
+                "yolo26n_openvino_model",
+                "yolo26x_openvino_model",
+                "yolo26n.pt",
+                "yolo26x.pt",
+            )
+        else:
+            # Local macOS MPS / CPU: default to lightweight yolo26n (~18 ms) so
+            # unified GPU headroom stays free for 60-120 FPS WebGL2 rendering.
+            candidates = (
+                "yolo26n.pt",
+                "yolo26x.pt",
+            )
+        for cand in candidates:
             if (ROOT / cand).exists():
                 return cand
         return "yolo26x.pt"

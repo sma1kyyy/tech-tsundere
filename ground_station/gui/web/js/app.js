@@ -1,7 +1,7 @@
 import { sceneController } from './scene.js';
 import { store, Api } from './api.js';
 import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
-import { PANEL_ORDER, getWindowSpec } from './panels.js';
+import { PANEL_ORDER, getWindowSpec, renderHoverCard } from './panels.js';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR
@@ -17,6 +17,22 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 let leaderOverlay = null;
 let windowManager = null;
 let lastToastIds = new Set();
+let manualExplode = 0;
+let scrollExplode = 0;
+let lastNudgeTs = 0;
+
+function applyCombinedExplode() {
+  const effective = Math.max(manualExplode, scrollExplode);
+  sceneController.setScrollExplode(effective);
+  const rng = $('#rngStageExplode');
+  const lbl = $('#lblStageExplode');
+  if (rng && document.activeElement !== rng) {
+    rng.value = String(Math.round(effective * 100));
+  }
+  if (lbl) {
+    lbl.textContent = `${Math.round(effective * 100)}%`;
+  }
+}
 
 function openOrFocusNode(hotspotId) {
   if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
@@ -164,8 +180,8 @@ function bindScrollChoreography() {
     const vh = Math.max(1, window.innerHeight);
     const y = window.scrollY || window.pageYOffset || 0;
     // Start exploding smoothly as Editorial Showcase enters viewport
-    const explode = Math.max(0, Math.min(1, (y - vh * 0.12) / (vh * 1.35)));
-    sceneController.setScrollExplode(explode);
+    scrollExplode = Math.max(0, Math.min(1, (y - vh * 0.12) / (vh * 1.35)));
+    applyCombinedExplode();
     document.body.classList.toggle('is-scrolled-deep', y > vh * 0.32);
     if (leaderOverlay) {
       leaderOverlay.setVisible(sceneController.landed && y <= vh * 0.32);
@@ -256,7 +272,51 @@ function bindGlobalControls() {
     });
   }
 
-  // Keyboard shortcuts: 1..6 nodes, 0 overview, Esc immediate soft landing
+  // Studio Hardware Pod: Stage Theme ('tactical' | 'cyclorama')
+  for (const btn of $$('[data-stage-theme]')) {
+    btn.addEventListener('click', () => {
+      const theme = btn.getAttribute('data-stage-theme') || 'tactical';
+      for (const b of $$('[data-stage-theme]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+      document.body.classList.toggle('theme-cyclorama', theme === 'cyclorama');
+      sceneController.setTheme?.(theme);
+    });
+  }
+
+  // Studio Hardware Pod: Removable Canopy Shell Skin ('white' | 'orange' | 'carbon')
+  for (const btn of $$('[data-shell-skin]')) {
+    btn.addEventListener('click', () => {
+      const skin = btn.getAttribute('data-shell-skin') || 'white';
+      for (const b of $$('[data-shell-skin]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+      sceneController.setShellSkin?.(skin);
+    });
+  }
+
+  // Studio Hardware Pod: Live 3D CAD Explode Slider & Quick Toggle
+  const rngExplode = $('#rngStageExplode');
+  if (rngExplode) {
+    rngExplode.addEventListener('input', () => {
+      manualExplode = Math.max(0, Math.min(1, Number(rngExplode.value || 0) / 100));
+      applyCombinedExplode();
+    });
+  }
+  const btnExplode = $('#btnToggleExplode');
+  if (btnExplode) {
+    btnExplode.addEventListener('click', () => {
+      manualExplode = manualExplode > 0.15 ? 0 : 0.85;
+      applyCombinedExplode();
+    });
+  }
+
+  window.addEventListener('hud:open-node', (e) => {
+    const nid = e?.detail?.id;
+    if (nid) openOrFocusNode(nid);
+  });
+
+  // Keyboard shortcuts: 1..6 nodes, 0 overview, WASD/QE/RF flight nudge, Esc immediate soft landing
   window.addEventListener('keydown', async (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -280,11 +340,42 @@ function bindGlobalControls() {
         if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
         openOrFocusNode(nodeId);
       }
-    } else if (e.key === '0') {
+      return;
+    }
+    if (e.key === '0') {
       e.preventDefault();
+      manualExplode = 0;
+      applyCombinedExplode();
       windowManager.closeAll();
       sceneController.focusHotspot(null);
       syncQuickDockActive();
+      return;
+    }
+
+    // Tactical WASD / Q / E / R / F micro-steps when airborne
+    const flyState = store.state?.drone?.fly_state || '';
+    if (flyState === 'IN_SKY' || flyState === 'ARMED') {
+      const k = e.key.toLowerCase();
+      const map = {
+        w: { fwd_m: 0.25, label: 'ВПЕРЁД +0.25 М' },
+        s: { fwd_m: -0.25, label: 'НАЗАД −0.25 М' },
+        a: { right_m: -0.25, label: 'ВЛЕВО −0.25 М' },
+        d: { right_m: 0.25, label: 'ВПРАВО +0.25 М' },
+        q: { yaw_deg: -30, label: 'КУРС −30°' },
+        e: { yaw_deg: 30, label: 'КУРС +30°' },
+        r: { up_m: 0.20, label: 'ВВЕРХ +0.20 М' },
+        f: { up_m: -0.20, label: 'ВНИЗ −0.20 М' },
+      };
+      if (map[k]) {
+        e.preventDefault();
+        const now = Date.now();
+        if (now - lastNudgeTs < 280) return;
+        lastNudgeTs = now;
+        const { label, ...step } = map[k];
+        store.toast(`ШАГ [${k.toUpperCase()}]: ${label}`, 'info');
+        await Api.nudge(step);
+        await store.refreshState();
+      }
     }
   });
 }
@@ -298,6 +389,10 @@ function bootstrap() {
   leaderOverlay = new LeaderOverlay(svgEl, badgesEl, {
     onHoverNode: (id) => sceneController.setHoveredHotspot(id),
     onSelectNode: (id) => openOrFocusNode(id),
+    renderHoverCard: (id, bodyEl, st) => renderHoverCard(id, bodyEl, st, {
+      sceneController,
+      onOpenFull: (nid) => openOrFocusNode(nid),
+    }),
   });
   leaderOverlay.setVisible(false);
 

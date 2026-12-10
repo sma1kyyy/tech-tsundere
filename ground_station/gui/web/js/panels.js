@@ -2406,6 +2406,34 @@ function createRk3576CoreSpec() {
           <div class="hp-empty mono">КАРТА НАХОДОК ПУСТА · ВКЛЮЧИТЕ YOLO26 ИЛИ ВЫБЕРИТЕ ВЫЛЕТ</div>
         </div>
       </div>
+
+      <div class="hp-section">
+        <div class="hp-sec-head">
+          <span class="hp-sec-tag">06.C // СТУДИЯ ДАТАСЕТА ИИ (ИЗВЛЕЧЕНИЕ КАДРОВ ОБУЧЕНИЯ)</span>
+          <span class="mono hp-muted" data-bind="studio-status">LAPLACIAN + DIFF</span>
+        </div>
+        <div class="hp-form-grid">
+          <label class="hp-field">
+            <span>ВИДЕОФАЙЛ ВЫЛЕТА</span>
+            <input type="text" class="hp-input mono" data-input="studio-video" placeholder="runs/flight.mp4">
+          </label>
+          <label class="hp-field">
+            <span>КАТАЛОГ ВЫГРУЗКИ</span>
+            <input type="text" class="hp-input mono" data-input="studio-out" value="datasets/raw_frames">
+          </label>
+          <label class="hp-field">
+            <span>ШАГ КАДРОВ (STRIDE)</span>
+            <input type="number" class="hp-input mono" data-input="studio-stride" min="1" max="120" value="10">
+          </label>
+          <label class="hp-field">
+            <span>ПОРОГ РЕЗКОСТИ</span>
+            <input type="number" class="hp-input mono" data-input="studio-sharp" min="10" max="1000" value="120">
+          </label>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hp-w-full hp-mt-xs" data-act="studio-extract">
+          ${iconSvg('layers', 12)} <span>ИЗВЛЕЧЬ ЧЁТКИЕ КАДРЫ В ДАТАСЕТ</span>
+        </button>
+      </div>
     </div>
   `;
 
@@ -2773,6 +2801,30 @@ function createRk3576CoreSpec() {
           await Api.clearMap?.();
           uiMemory.highlightedDetectionIdx = -1;
           notify('Живая сессия карты очищена', 'info');
+        } else if (act === 'studio-extract') {
+          const video = root.querySelector('[data-input="studio-video"]')?.value?.trim() || '';
+          const out = root.querySelector('[data-input="studio-out"]')?.value?.trim() || 'datasets/raw_frames';
+          const stride = Number(root.querySelector('[data-input="studio-stride"]')?.value || 10);
+          const min_sharpness = Number(root.querySelector('[data-input="studio-sharp"]')?.value || 120);
+          if (!video) {
+            notify('Укажите путь к видеофайлу вылета (например runs/flight.mp4)', 'warn');
+            return;
+          }
+          actBtn.disabled = true;
+          setText(root, '[data-bind="studio-status"]', 'ИЗВЛЕЧЕНИЕ...');
+          try {
+            const res = await Api.extractDatasetFrames?.({ video, out, stride, min_sharpness, min_diff: 12.0 });
+            if (res && res.ok !== false) {
+              const saved = res.saved ?? res.count ?? 0;
+              setText(root, '[data-bind="studio-status"]', `СОХРАНЕНО: ${saved}`);
+              notify(`Датасет обновлён: сохранено ${saved} чётких кадров в ${out}`, 'ok');
+            } else {
+              setText(root, '[data-bind="studio-status"]', 'ОШИБКА');
+              notify(res?.error || 'Не удалось извлечь кадры из видео', 'error');
+            }
+          } finally {
+            actBtn.disabled = false;
+          }
         }
       });
 
@@ -2788,6 +2840,358 @@ function createRk3576CoreSpec() {
       rootEl = null;
     },
   };
+}
+
+/* ==========================================================================
+   DIEGETIC HOVER QUICK-CARD FACTORY: renderHoverCard(id, containerEl, st, ctx)
+   Appears immediately when hovering physical 3D drone nodes before clicking!
+   ========================================================================== */
+export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
+  if (!(containerEl instanceof HTMLElement) || !PANEL_META[id]) return () => {};
+  const meta = PANEL_META[id];
+  const sceneCtrl = ctx.sceneController || null;
+  const openFull = () => {
+    if (typeof ctx.onOpenFull === 'function') {
+      ctx.onOpenFull(id);
+    } else {
+      containerEl.dispatchEvent(new CustomEvent('hud:open-node', { detail: { id }, bubbles: true }));
+    }
+  };
+
+  let streamImg = null;
+  let radarMini = null;
+  let unsubStore = null;
+  let disposed = false;
+
+  if (id === 'power_link') {
+    containerEl.innerHTML = `
+      <div class="hc-wrap" data-hc="power_link">
+        <div class="hc-head">
+          <div>
+            <div class="hc-code">${esc(meta.code)}</div>
+            <div class="hc-title">${esc(meta.title)}</div>
+          </div>
+          <span class="hp-badge mono" data-hc-bind="mode">STANDBY</span>
+        </div>
+        <div class="hc-grid">
+          <div class="hc-cell"><span class="k">СЕТЬ WI-FI</span><span class="v" data-hc-bind="ssid">—</span></div>
+          <div class="hc-cell"><span class="k">АКБ 2S LI-ION</span><span class="v" data-hc-bind="batt">—</span></div>
+        </div>
+        <div class="hc-actions">
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-hc-act="toggle-sim">${iconSvg('sim', 11)} <span data-hc-bind="sim-btn">3D СИМУЛЯТОР</span></button>
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-act="scan-wifi">${iconSvg('wifi', 11)} <span>СКАН WI-FI</span></button>
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-act="reconnect">${iconSvg('link', 11)} <span>10.42.0.1</span></button>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
+          <span>ОТКРЫТЬ ПАНЕЛЬ СВЯЗИ И WI-FI</span><span>↗</span>
+        </button>
+      </div>
+    `;
+  } else if (id === 'cam_main') {
+    containerEl.innerHTML = `
+      <div class="hc-wrap" data-hc="cam_main">
+        <div class="hc-head">
+          <div>
+            <div class="hc-code">${esc(meta.code)}</div>
+            <div class="hc-title">КУРСОВАЯ КАМЕРА + СЕРВО</div>
+          </div>
+          <span class="hp-badge tone-orange mono" data-hc-bind="gimbal">+10°</span>
+        </div>
+        <div class="hc-stream-box">
+          <img data-hc-role="stream-main" alt="Поток курсовой камеры OV13B10">
+          <span class="hc-stream-tag">LIVE /STREAM/MAIN · OV13B10</span>
+          <span class="hc-stream-metric" data-hc-bind="fps">0.0 FPS</span>
+        </div>
+        <div class="hc-actions">
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-gimbal="10">+10° КУРС</button>
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-gimbal="-30">-30°</button>
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-gimbal="-60">-60°</button>
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-gimbal="-80">-80° ПОЛ</button>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
+          <span>РАЗВЕРНУТЬ КАМЕРУ И СЕРВОПОДВЕС</span><span>↗</span>
+        </button>
+      </div>
+    `;
+    streamImg = containerEl.querySelector('[data-hc-role="stream-main"]');
+    if (streamImg) Api.attachMjpegStream(streamImg, 'main');
+  } else if (id === 'cam_opt') {
+    containerEl.innerHTML = `
+      <div class="hc-wrap" data-hc="cam_opt">
+        <div class="hc-head">
+          <div>
+            <div class="hc-code">${esc(meta.code)}</div>
+            <div class="hc-title">СКАНЕР НАДИРА −90° + TOF</div>
+          </div>
+          <span class="hp-badge tone-cyan mono" data-hc-bind="tof">TOF: 0.00 М</span>
+        </div>
+        <div class="hc-stream-box">
+          <img data-hc-role="stream-opt" alt="Поток нижней камеры OV9281 -90°">
+          <span class="hc-stream-tag">LIVE /STREAM/OPT · OV9281 −90°</span>
+          <span class="hc-stream-metric" data-hc-bind="opt-fps">OPT: --</span>
+        </div>
+        <div class="hc-actions">
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-hc-act="pin-opt">${iconSvg('pin', 11)} <span>ЗАФИКСИРОВАТЬ МУСОР</span></button>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
+          <span>РАЗВЕРНУТЬ КАМЕРУ OPT И КАЛИБРОВКУ</span><span>↗</span>
+        </button>
+      </div>
+    `;
+    streamImg = containerEl.querySelector('[data-hc-role="stream-opt"]');
+    if (streamImg) Api.attachMjpegStream(streamImg, 'opt');
+  } else if (id === 'motors_front') {
+    containerEl.innerHTML = `
+      <div class="hc-wrap" data-hc="motors_front">
+        <div class="hc-head">
+          <div>
+            <div class="hc-code">${esc(meta.code)}</div>
+            <div class="hc-title">ПУЛЬТ МИССИИ И НЕЙРОСЕТИ</div>
+          </div>
+          <span class="hp-badge mono" data-hc-bind="pf">CHECK</span>
+        </div>
+        <div class="hc-grid">
+          <div class="hc-cell"><span class="k">СТАТУС БОРТА</span><span class="v" data-hc-bind="fly">ON_LAND</span></div>
+          <div class="hc-cell"><span class="k">МАРШРУТ FLU</span><span class="v" data-hc-bind="route">6 ЗОН · 1.35 М</span></div>
+        </div>
+        <div class="hc-actions">
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-accent" data-hc-act="start-mission">${iconSvg('play', 11)} <span>СТАРТ МИССИИ</span></button>
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-hc-act="takeoff">${iconSvg('takeoff', 11)} <span>ВЗЛЁТ</span></button>
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-danger" data-hc-act="soft-land">${iconSvg('land', 11)} <span>ПОСАДКА</span></button>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hc-open-btn" data-hc-act="open-full" data-action="open-panel">
+          <span>ОТКРЫТЬ 9 СЕКТОРОВ, D-PAD И YOLO26</span><span>↗</span>
+        </button>
+      </div>
+    `;
+  } else if (id === 'motors_rear') {
+    containerEl.innerHTML = `
+      <div class="hc-wrap" data-hc="motors_rear">
+        <div class="hc-head">
+          <div>
+            <div class="hc-code">${esc(meta.code)}</div>
+            <div class="hc-title">6-DOF РАДАР КЛЕТКИ 3×3 М</div>
+          </div>
+          <span class="hp-badge tone-cyan mono" data-hc-bind="net">СЕТКА: — М</span>
+        </div>
+        <div style="display:grid;grid-template-columns:96px 1fr;gap:7px;align-items:center;">
+          <canvas data-hc-role="mini-radar" width="96" height="96" style="width:96px;height:96px;background:#080B10;border:1px solid var(--line-2);display:block;"></canvas>
+          <div class="hc-grid" style="grid-template-columns:1fr;">
+            <div class="hc-cell"><span class="k">FLU КООРД. (М)</span><span class="v" data-hc-bind="nose">0.00, 0.00, 0.00</span></div>
+            <div class="hc-cell"><span class="k">КРЕН / ТАНГАЖ / КУРС</span><span class="v" data-hc-bind="rpy">0° / 0° / 0°</span></div>
+          </div>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
+          <span>ОТКРЫТЬ 6-DOF ТЕЛЕМЕТРИЮ И АРХИВ</span><span>↗</span>
+        </button>
+      </div>
+    `;
+    radarMini = containerEl.querySelector('[data-hc-role="mini-radar"]');
+  } else if (id === 'rk3576_core') {
+    const geoHref = '/api/vision/export.geojson';
+    containerEl.innerHTML = `
+      <div class="hc-wrap" data-hc="rk3576_core">
+        <div class="hc-head">
+          <div>
+            <div class="hc-code">${esc(meta.code)}</div>
+            <div class="hc-title">КАРТА МУСОРА И GEOJSON</div>
+          </div>
+          <span class="hp-badge tone-orange mono" data-hc-bind="count">0 ОБЪЕКТОВ</span>
+        </div>
+        <div class="hc-grid">
+          <div class="hc-cell"><span class="k">ДЕТЕКТОР ИИ</span><span class="v" data-hc-bind="model">YOLO26</span></div>
+          <div class="hc-cell"><span class="k">ПОСЛЕДНЯЯ ФРАКЦИЯ</span><span class="v" data-hc-bind="latest">ОЖИДАНИЕ</span></div>
+        </div>
+        <div class="hc-actions">
+          <a class="hp-btn hp-btn-xs hp-btn-cyan mono" href="${geoHref}" download="tsundere_live_map.geojson">${iconSvg('download', 11)} <span>GEOJSON</span></a>
+          <button type="button" class="hp-btn hp-btn-xs" data-hc-act="pin-opt">${iconSvg('pin', 11)} <span>ФИКСАЦИЯ</span></button>
+        </div>
+        <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
+          <span>ОТКРЫТЬ ОРТОФОТОПЛАН И РЕЕСТР</span><span>↗</span>
+        </button>
+      </div>
+    `;
+  }
+
+  function updateCard(st) {
+    if (disposed || !containerEl.isConnected) return;
+    const d = getDrone(st);
+    const v = getVision(st);
+    const pf = getPreflight(st);
+    const isSim = getSimEnabled(st);
+
+    if (id === 'power_link') {
+      const modeStr = isSim ? '3D SIM' : String(getMode(st)).toUpperCase();
+      setText(containerEl, '[data-hc-bind="mode"]', modeStr);
+      const wifi = getWifiInfo(st);
+      setText(containerEl, '[data-hc-bind="ssid"]', wifi?.ssid || (isSim ? 'SIM_VIRTUAL' : 'НЕ ПОДКЛЮЧЕН'));
+      setText(
+        containerEl,
+        '[data-hc-bind="batt"]',
+        d?.battery_v ? `${fmtNum(d.battery_v, 2)} В` : '—'
+      );
+      setText(containerEl, '[data-hc-bind="sim-btn"]', isSim ? 'СИМ: ВКЛ' : '3D СИМУЛЯТОР');
+    } else if (id === 'cam_main') {
+      const g = Number(d?.gimbal_deg ?? 10);
+      setText(containerEl, '[data-hc-bind="gimbal"]', `${g >= 0 ? '+' : ''}${Math.round(g)}°`);
+      setText(
+        containerEl,
+        '[data-hc-bind="fps"]',
+        `${fmtNum(v?.main_fps ?? d?.camera_fps ?? 0, 1)} FPS`
+      );
+    } else if (id === 'cam_opt') {
+      const dist = Number(d?.dist_m ?? d?.position?.[2] ?? 0);
+      setText(containerEl, '[data-hc-bind="tof"]', `TOF: ${fmtNum(dist, 2)} М`);
+      setText(
+        containerEl,
+        '[data-hc-bind="opt-fps"]',
+        `OPT ${d?.nav_status || 'OK'} · ${fmtNum(v?.opt_fps ?? d?.opt_camera_fps ?? 0, 1)} FPS`
+      );
+    } else if (id === 'motors_front') {
+      setText(containerEl, '[data-hc-bind="pf"]', pf?.ready_to_fly ? 'READY' : 'WAIT');
+      setText(containerEl, '[data-hc-bind="fly"]', d?.fly_state || 'ON_LAND');
+      setText(
+        containerEl,
+        '[data-hc-bind="route"]',
+        `${uiMemory.selectedSectors.length} ЗОН · ${fmtNum(uiMemory.missionAlt, 2)} М`
+      );
+    } else if (id === 'motors_rear') {
+      const nm = Number(d?.net_ahead_m);
+      setText(containerEl, '[data-hc-bind="net"]', Number.isFinite(nm) ? `СЕТКА: ${fmtNum(nm, 2)} М` : 'СЕТКА: — М');
+      const np = d?.nose_position;
+      setText(
+        containerEl,
+        '[data-hc-bind="nose"]',
+        Array.isArray(np) ? `${fmtNum(np[0], 2, true)}, ${fmtNum(np[1], 2, true)}, ${fmtNum(np[2], 2)}` : '0.00, 0.00, 0.00'
+      );
+      const ori = d?.orientation;
+      setText(
+        containerEl,
+        '[data-hc-bind="rpy"]',
+        Array.isArray(ori) ? `${fmtNum(ori[0], 0)}° / ${fmtNum(ori[1], 0)}° / ${fmtNum(d?.yaw_deg ?? ori[2], 0)}°` : '0° / 0° / 0°'
+      );
+      if (radarMini) {
+        const c = radarMini.getContext('2d');
+        c.fillStyle = '#080B10';
+        c.fillRect(0, 0, 96, 96);
+        c.strokeStyle = 'rgba(220,228,236,0.28)';
+        c.strokeRect(8, 8, 80, 80);
+        c.strokeStyle = 'rgba(232,93,36,0.6)';
+        c.setLineDash([3, 3]);
+        c.strokeRect(20, 20, 56, 56);
+        c.setLineDash([]);
+        const fx = Array.isArray(np) ? Number(np[1] || 0) : 0;
+        const fy = Array.isArray(np) ? Number(np[0] || 0) : 0;
+        const px = 48 + (fx / 1.5) * 40;
+        const py = 48 - (fy / 1.5) * 40;
+        c.fillStyle = '#22C55E';
+        c.beginPath();
+        c.arc(px, py, 4, 0, Math.PI * 2);
+        c.fill();
+      }
+    } else if (id === 'rk3576_core') {
+      const items = getLiveItems(st);
+      setText(containerEl, '[data-hc-bind="count"]', `${items.length} ОБЪЕКТОВ`);
+      const wName = String(v?.yolo_weights || 'YOLO26').split('/').pop().replace('_int8_openvino_model', ' INT8');
+      setText(containerEl, '[data-hc-bind="model"]', wName);
+      if (items.length) {
+        const last = items[items.length - 1];
+        const cls = String(last.class || last.class_name || 'waste').toUpperCase();
+        setText(containerEl, '[data-hc-bind="latest"]', `${cls} (${fmtNum(last.x_m ?? 0, 2, true)}, ${fmtNum(last.y_m ?? 0, 2, true)})`);
+      } else {
+        setText(containerEl, '[data-hc-bind="latest"]', 'КАРТА ЧИСТА');
+      }
+    }
+  }
+
+  const onClick = async (e) => {
+    const gBtn = e.target.closest('[data-hc-gimbal]');
+    if (gBtn) {
+      e.stopPropagation();
+      const deg = Number(gBtn.getAttribute('data-hc-gimbal'));
+      sceneCtrl?.setGimbalAngle?.(deg);
+      await Api.setGimbal(deg);
+      store.refreshState();
+      return;
+    }
+    const actBtn = e.target.closest('[data-hc-act]');
+    if (!actBtn) return;
+    const act = actBtn.getAttribute('data-hc-act');
+    if (act === 'open-full') {
+      e.stopPropagation();
+      openFull();
+    } else if (act === 'toggle-sim') {
+      e.stopPropagation();
+      const next = !getSimEnabled(store.state);
+      await Api.toggleSim(next);
+      Api.refreshAllStreams();
+      await store.refreshState();
+    } else if (act === 'scan-wifi') {
+      e.stopPropagation();
+      notify('Сканирование сетей PMINI2-*...', 'info');
+      await store.refreshWifi(true);
+    } else if (act === 'reconnect') {
+      e.stopPropagation();
+      notify('Рукопожатие с бортом 10.42.0.1:8866...', 'info');
+      await Api.quickReconnect?.();
+      await store.refreshState();
+    } else if (act === 'pin-opt') {
+      e.stopPropagation();
+      const res = await Api.pinDetection('auto');
+      notify(res?.ok !== false ? 'Находка зафиксирована на карте' : (res?.error || 'В кадре нет объектов'), res?.ok !== false ? 'ok' : 'warn');
+      await store.refreshState();
+    } else if (act === 'start-mission') {
+      e.stopPropagation();
+      const zones = uiMemory.selectedSectors.map((sid) => SECTOR_BY_ID[sid]).filter(Boolean).map((s) => ({
+        name: s.name,
+        fwd: s.fwd,
+        right: s.right,
+      }));
+      const res = await Api.startMission({
+        zones: zones.length ? zones : [{ name: 'ЦЕНТР', fwd: 0, right: 0 }],
+        altitude_m: uiMemory.missionAlt,
+        hover_s: uiMemory.missionHover,
+        nose_first: true,
+        start_pos: { fwd: uiMemory.startPos.fwd, right: uiMemory.startPos.right },
+      });
+      notify(res?.ok !== false ? 'Миссия облёта запущена' : (res?.error || 'Взлёт заблокирован preflight'), res?.ok !== false ? 'ok' : 'warn');
+      await store.refreshState();
+    } else if (act === 'takeoff') {
+      e.stopPropagation();
+      const res = await Api.takeoff(uiMemory.missionAlt, { fwd: uiMemory.startPos.fwd, right: uiMemory.startPos.right });
+      notify(res?.ok !== false ? 'Ручной взлёт в зависание' : (res?.error || 'Взлёт заблокирован'), res?.ok !== false ? 'ok' : 'warn');
+      await store.refreshState();
+    } else if (act === 'soft-land') {
+      e.stopPropagation();
+      notify('Двухступенчатая мягкая посадка...', 'warn');
+      await Api.stopMission();
+      await store.refreshState();
+    }
+  };
+
+  containerEl.addEventListener('click', onClick);
+  updateCard(initialState || store.state);
+  unsubStore = store.subscribe((nextSt) => updateCard(nextSt));
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    containerEl.removeEventListener('click', onClick);
+    if (unsubStore) {
+      unsubStore();
+      unsubStore = null;
+    }
+    if (streamImg) {
+      Api.detachMjpegStream(streamImg);
+      streamImg = null;
+    }
+    radarMini = null;
+  };
+  dispose.cleanup = dispose;
+  dispose.destroy = dispose;
+  dispose.unmount = dispose;
+  dispose.update = updateCard;
+  return dispose;
 }
 
 /* ==========================================================================
