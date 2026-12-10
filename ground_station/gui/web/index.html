@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#ECEAE4">
+<meta name="description" content="Веб-станция управления квадрокоптером «Геоскан Пионер Мини 2»: посадка и управление двигателями.">
+<title>Геоскан Пионер Мини 2</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<!-- 3D-сцена: декоративный слой, состояние передаёт переключатель ниже -->
+<canvas id="scene" aria-hidden="true"></canvas>
+
+<div class="ui" id="ui">
+  <div class="power-wrap">
+    <!-- Подсказка: текст всегда в DOM, т.к. на неё ссылается aria-describedby -->
+    <p class="tip" id="tip" role="tooltip">Включить двигатели — винты раскрутятся, дрон останется на площадке.</p>
+    <button id="power" class="switch" type="button" role="switch" aria-checked="false"
+            aria-label="Питание двигателей" aria-describedby="tip">
+      <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+      <span class="switch-text" id="powerText" aria-hidden="true">OFF</span>
+    </button>
+  </div>
+  <p class="hint" id="hint">Потяните, чтобы рассмотреть</p>
+</div>
+
+<!-- Область объявлений для скринридеров -->
+<p class="sr-only" id="live" role="status" aria-live="polite" aria-atomic="true"></p>
+
+<!-- Загрузчик: скрывается, когда сцена отрисована и шрифты готовы -->
+<div class="loader" id="loader" aria-hidden="true"><span class="loader-bar"><i></i></span></div>
+
+<script type="module" src="js/app.js"></script>
+<script>
+  // Страховка: если модуль не стартовал (например, недоступен WebGL),
+  // показываем честное сообщение вместо бесконечной полосы загрузки.
+  setTimeout(function () {
+    if (!document.body.classList.contains('ready')) {
+      var loader = document.getElementById('loader');
+      if (loader) loader.innerHTML = '<span class="loader-note">Сцена не загрузилась</span>';
+    }
+  }, 8000);
+</script>
+</body>
+</html>

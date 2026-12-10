@@ -42,7 +42,9 @@ from ground_station.gui.live_bridge import (  # noqa: E402
     get_current_wifi_info,
     scan_wifi_networks,
 )
-from ground_station.gui.ui_template import HTML_PAGE  # noqa: E402
+from ground_station.gui.ui_template import HTML_PAGE  # noqa: E402  (legacy: /legacy)
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
 from ground_station.mapping.mapper import CameraModel  # noqa: E402
 
 DEFAULT_RECEIVED = ROOT / "pioneer_kit" / "received"
@@ -565,6 +567,16 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _serve_file(self, target: Path, content_type: str) -> None:
+            raw = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-cache")
+            self._send_cors()
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
         def _read_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -615,6 +627,10 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             path = unquote(urlparse(self.path).path)
 
             if path in ("/", "/index.html"):
+                index = WEB_DIR / "index.html"
+                if index.is_file():
+                    self._serve_file(index, "text/html; charset=utf-8")
+                    return
                 raw = HTML_PAGE.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -622,6 +638,25 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
+                return
+
+            if path == "/legacy":
+                raw = HTML_PAGE.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path.startswith(("/css/", "/js/", "/fonts/", "/vendor/", "/textures/", "/assets/")):
+                target = (WEB_DIR / path.lstrip("/")).resolve()
+                if WEB_DIR.resolve() in target.parents and target.is_file():
+                    ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+                    self._serve_file(target, ctype)
+                    return
+                self.send_error(404)
                 return
 
             if path == "/api/wifi/current":
