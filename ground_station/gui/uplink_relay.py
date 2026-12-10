@@ -25,28 +25,25 @@ import base64
 import json
 import os
 import signal
-import ssl
 import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 # Для локальной сети дрона (10.42.0.1) строго обходим системные HTTP/SOCKS-прокси
 DRONE_OPENER = build_opener(ProxyHandler({}))
 
 
-def _make_permissive_ssl_context() -> ssl.SSLContext:
-    """SSL-контекст для удалённого сервера (поддерживает Tailscale Funnel, Cloudflare и self-signed сертификаты)."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
-SSL_CONTEXT = _make_permissive_ssl_context()
+# urllib verifies HTTPS certificates by default. Keep the token on the configured origin.
+CLOUD_OPENER = build_opener(_NoRedirect())
 
 
 def normalize_server_url(server_url: str) -> str:
@@ -130,6 +127,12 @@ class UplinkRelayClient:
         parsed = urlparse(norm_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return {"ok": False, "error": f"Некорректный server_url: {server_url}", **self.get_status()}
+
+        if parsed.scheme != "https" and parsed.hostname not in ("127.0.0.1", "::1", "localhost"):
+            return {"ok": False, "error": "Для удалённого ретранслятора нужен HTTPS", **self.get_status()}
+        token = (token or os.environ.get("RELAY_TOKEN", "")).strip()
+        if not token:
+            return {"ok": False, "error": "Задайте RELAY_TOKEN для ретрансляции", **self.get_status()}
 
         # Если уже запущен — аккуратно останавливаем предыдущий рабочий поток перед стартом нового
         if self._running:
@@ -401,11 +404,7 @@ class UplinkRelayClient:
             headers["X-Relay-Token"] = self._token
 
         req = Request(push_url, data=body, headers=headers, method="POST")
-        open_kwargs: Dict[str, Any] = {"timeout": timeout}
-        if push_url.startswith("https://"):
-            open_kwargs["context"] = SSL_CONTEXT
-
-        with urlopen(req, **open_kwargs) as resp:
+        with CLOUD_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             if not raw:
                 return {"ok": True, "commands": []}
@@ -436,7 +435,6 @@ class UplinkRelayClient:
                 batch_count = len(batch_results)
 
             payload: Dict[str, Any] = {
-                "token": self._token,
                 "drone_host": self._drone_host,
                 "drone_port": self._drone_port,
                 "timestamp": time.time(),
@@ -582,7 +580,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--token",
         default=os.environ.get("RELAY_TOKEN", ""),
-        help="Опциональный токен авторизации ретранслятора (или переменная окружения RELAY_TOKEN)",
+        help="Токен авторизации ретранслятора (или переменная окружения RELAY_TOKEN)",
     )
     parser.add_argument(
         "--hz",

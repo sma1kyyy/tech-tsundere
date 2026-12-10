@@ -1984,8 +1984,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
           <label class="field">
             <span>Модель</span>
             <select id="yoloWeights" onchange="pushVisionConfig()">
-              <option value="yolo26x.pt">yolo26x.pt</option>
-              <option value="yolo26n.pt">yolo26n.pt</option>
+              <option value="">Поиск локальных весов…</option>
             </select>
           </label>
 
@@ -2009,12 +2008,12 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
           </label>
 
           <div class="row" style="gap:12px;">
-            <label class="switch-lbl" title="Фильтровать только классы бытового мусора">
-              <input type="checkbox" id="trashOnly" onchange="pushVisionConfig()">
-              <span>Только мусор</span>
+            <label class="switch-lbl" title="Стандартная COCO-модель оставляет бутылки и стаканы. Для специализированных весов используются их собственные классы.">
+              <input type="checkbox" id="trashOnly" checked onchange="pushVisionConfig()">
+              <span>Фильтр мусора</span>
             </label>
             <label class="switch-lbl" title="Автоматически наносить новые находки на радар клетки с дедупликацией">
-              <input type="checkbox" id="autoPin" onchange="pushVisionConfig()">
+              <input type="checkbox" id="autoPin" checked onchange="pushVisionConfig()">
               <span>Авто-пин на карту</span>
             </label>
           </div>
@@ -2038,8 +2037,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
               Зафиксированные объекты на карте клетки (<span class="mono" id="pinnedCountLabel">0</span>):
             </span>
             <div class="row">
-              <button type="button" class="btn ghost sm" onclick="exportLiveGeoJSON()">⬇ GeoJSON</button>
-              <button type="button" class="btn ghost sm" onclick="exportLiveCSV()">⬇ CSV</button>
+              <button type="button" class="btn ghost sm" onclick="openSurveyMap()">Карта и экспорт</button>
               <button type="button" class="btn ghost sm" onclick="clearLivePinned()">Очистить</button>
             </div>
           </div>
@@ -2288,8 +2286,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
           <button type="button" class="btn cyan sm" id="btnRunStitch" onclick="triggerStitchRun()">🧩 Сшить карту (stitch.py)</button>
           <button type="button" class="btn violet sm" id="btnRunDetect" onclick="triggerDetectRun()">🧠 Запустить YOLO26x по карте</button>
           <div style="flex:1;"></div>
-          <button type="button" class="btn ghost sm" onclick="downloadArchiveGeoJSON()">⬇ GeoJSON</button>
-          <button type="button" class="btn ghost sm" onclick="downloadArchiveCSV()">⬇ CSV</button>
+          <button type="button" class="btn ghost sm" onclick="openSurveyMap(true)">Карта и экспорт</button>
         </div>
 
         <div class="map-stage-box" id="archiveMapStage">
@@ -2502,7 +2499,6 @@ const state = {
   publicUrl: '',
   relayEnabled: false,
   simEnabled: false,
-  modelsPopulated: false,
   devicesPopulated: false,
   livePinnedItems: [],
   lastPinnedSig: '',
@@ -2835,7 +2831,7 @@ async function toggleSimulator() {
     state.simEnabled = Boolean(res.enabled ?? res.sim_enabled ?? targetState);
     syncSimUi();
     if (state.simEnabled) {
-      showToast('3D-Симулятор запущен', 'Две виртуальные камеры, подвес и YOLO26 готовы к полёту!', 'ok');
+      showToast('3D-Симулятор запущен', 'Виртуальные камеры включены. Метки сцены помечены отдельно от YOLO.', 'ok');
       reconnectStreams(true);
       switchTab('flight');
     } else {
@@ -3111,70 +3107,10 @@ function renderPinnedCrops(items) {
   }
 }
 
-function downloadBlob(filename, mime, content) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function buildGeoJSONFromItems(items, runName = 'live_session') {
-  return JSON.stringify({
-    type: 'FeatureCollection',
-    name: `tsundere_waste_map_${runName}`,
-    features: items.map(it => {
-      const c = getItemCoords(it);
-      return {
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: [Number(c.x.toFixed(3)), Number(c.y.toFixed(3))] },
-        properties: {
-          id: it.id,
-          class_name: it.class || it.class_name || 'waste',
-          confidence: Number((it.conf ?? it.confidence ?? 0).toFixed(3)),
-          fwd_m: Number(c.fwd.toFixed(3)),
-          right_m: Number(c.right.toFixed(3)),
-          camera: it.camera || it.source || 'MAIN',
-          observations: it.observations || 1,
-          time: it.time || '',
-        },
-      };
-    }),
-  }, null, 2);
-}
-
-function buildCSVFromItems(items) {
-  const header = 'id,class_name,confidence,x_m,y_m,fwd_m,right_m,camera,observations,time';
-  const rows = items.map(it => {
-    const c = getItemCoords(it);
-    const cls = String(it.class || it.class_name || 'waste').replace(/,/g, ' ');
-    const conf = Number(it.conf ?? it.confidence ?? 0).toFixed(3);
-    const cam = it.camera || it.source || 'MAIN';
-    return `${it.id},${cls},${conf},${c.x.toFixed(3)},${c.y.toFixed(3)},${c.fwd.toFixed(3)},${c.right.toFixed(3)},${cam},${it.observations || 1},${it.time || ''}`;
-  });
-  return [header, ...rows].join('\n');
-}
-
-function exportLiveGeoJSON() {
-  if (!state.livePinnedItems.length) {
-    showToast('Нет данных для экспорта', 'Сначала зафиксируйте объекты мусора на карте', 'warn');
-    return;
-  }
-  downloadBlob(`tsundere_live_map_${Date.now()}.geojson`, 'application/geo+json;charset=utf-8', buildGeoJSONFromItems(state.livePinnedItems));
-  showToast('GeoJSON сохранён', `Экспортировано объектов: ${state.livePinnedItems.length}`, 'ok');
-}
-
-function exportLiveCSV() {
-  if (!state.livePinnedItems.length) {
-    showToast('Нет данных для экспорта', 'Сначала зафиксируйте объекты мусора на карте', 'warn');
-    return;
-  }
-  downloadBlob(`tsundere_live_map_${Date.now()}.csv`, 'text/csv;charset=utf-8', buildCSVFromItems(state.livePinnedItems));
-  showToast('CSV сохранён', `Экспортировано строк: ${state.livePinnedItems.length}`, 'ok');
+function openSurveyMap(archive = false) {
+  const run = archive ? (state.archiveRun?.run || '') : '';
+  const query = run ? `?run=${encodeURIComponent(run)}` : '';
+  window.open(`/map${query}`, '_blank', 'noopener');
 }
 
 /* =========================================================================
@@ -3574,6 +3510,19 @@ async function startZoneMission() {
 
   showToast('Запуск полётной миссии', `Зон: ${zones.length} · Высота: ${altitude_m.toFixed(1)} м`, 'info');
   try {
+    const vision = await apiJson('/api/vision/config', 'POST', {
+      enabled: true,
+      auto_pin: true,
+      weights: document.getElementById('yoloWeights').value,
+      device: document.getElementById('yoloDevice').value,
+      camera_target: document.getElementById('yoloTarget').value,
+      trash_only: document.getElementById('trashOnly').checked,
+      conf: Number(document.getElementById('yoloConf').value),
+    });
+    if (vision.ok === false) {
+      showToast('Поиск мусора не готов', vision.error || 'Проверьте модель YOLO', 'err');
+      return;
+    }
     const res = await apiJson('/api/drone/mission/start', 'POST', {
       zones,
       altitude_m,
@@ -3824,12 +3773,15 @@ async function pollLiveState() {
 
     // Vision & Dual-Camera YOLO26 Update
     if (vis) {
-      if (!state.modelsPopulated && Array.isArray(vis.available_models) && vis.available_models.length) {
+      if (Array.isArray(vis.available_models)) {
         const sel = document.getElementById('yoloWeights');
-        sel.innerHTML = vis.available_models
-          .map(m => `<option value="${m}" ${m === vis.yolo_weights ? 'selected' : ''}>${m}</option>`)
-          .join('');
-        state.modelsPopulated = true;
+        const signature = JSON.stringify(vis.available_models);
+        if (sel.dataset.models !== signature) {
+          const options = vis.available_models.map(m => new Option(m, m));
+          sel.replaceChildren(...(options.length ? options : [new Option('Нет локальных весов', '')]));
+          sel.dataset.models = signature;
+        }
+        if (document.activeElement !== sel) sel.value = vis.yolo_weights || '';
       }
       if (!state.devicesPopulated && Array.isArray(vis.available_devices) && vis.available_devices.length) {
         const dSel = document.getElementById('yoloDevice');
@@ -3847,6 +3799,9 @@ async function pollLiveState() {
       if (typeof vis.auto_pin === 'boolean' && document.activeElement !== document.getElementById('autoPin')) {
         document.getElementById('autoPin').checked = vis.auto_pin;
       }
+      if (document.activeElement !== document.getElementById('trashOnly')) {
+        document.getElementById('trashOnly').checked = vis.trash_only;
+      }
       const camTarget = vis.camera_target || vis.target;
       if (camTarget && document.activeElement !== document.getElementById('yoloTarget')) {
         const tSel = document.getElementById('yoloTarget');
@@ -3858,15 +3813,15 @@ async function pollLiveState() {
       const yoloMs = Number(vis.yolo_ms ?? 0);
       const shortModel = String(vis.yolo_weights || 'YOLO26').replace('.pt', '').replace('_openvino_model', '');
 
-      document.getElementById('hdrYoloText').textContent = vis.yolo_enabled
-        ? `${shortModel} · ${yoloMs.toFixed(0)} мс`
-        : 'YOLO ВЫКЛ';
+      const workerStatus = !vis.yolo_enabled ? 'YOLO выключена' : vis.yolo_error ? 'Ошибка YOLO'
+        : vis.yolo_ready ? `${shortModel} · ${yoloMs.toFixed(0)} мс` : 'YOLO · ожидание кадра';
+      document.getElementById('hdrYoloText').textContent = workerStatus;
       document.getElementById('hudMainInfo').textContent =
         `CAM 01 · MAIN OV13B10 · ${mainFps.toFixed(1)} FPS`;
       document.getElementById('hudOptInfo').textContent =
         `CAM 02 · OPT OV9281${optFps > 0 ? ` · ${optFps.toFixed(1)} FPS` : ''}`;
       document.getElementById('visionPerfSummary').textContent =
-        `MAIN: ${mainFps.toFixed(1)} FPS${optFps > 0 ? ` · OPT: ${optFps.toFixed(1)} FPS` : ''} · YOLO: ${yoloMs.toFixed(0)} мс`;
+        `MAIN: ${mainFps.toFixed(1)} FPS${optFps > 0 ? ` · OPT: ${optFps.toFixed(1)} FPS` : ''} · ${vis.yolo_error || workerStatus}`;
 
       // Auto-hide standby overlays if streams report connected
       if (vis.stream_connected || vis.main_connected) {
@@ -3885,7 +3840,7 @@ async function pollLiveState() {
           const cam = String(det.camera || det.source || 'MAIN').toUpperCase();
           const chip = document.createElement('span');
           chip.className = `det-chip${cam === 'OPT' ? ' cam-opt' : ''}`;
-          chip.textContent = `${det.class} ${(Number(det.conf) * 100).toFixed(0)}% [${cam}]`;
+          chip.textContent = `${det.source === "simulator" ? "Сцена · " : "YOLO · "}${det.class} ${(Number(det.conf) * 100).toFixed(0)}% [${cam}]`;
           ticker.appendChild(chip);
         }
       } else {
@@ -3894,7 +3849,7 @@ async function pollLiveState() {
 
       // Live Pinned Map Items
       if (Array.isArray(vis.live_map_items)) {
-        const sig = `${vis.live_map_items.length}:${vis.live_map_items[vis.live_map_items.length - 1]?.id ?? 0}`;
+        const sig = JSON.stringify([vis.live_session, vis.live_map_items]);
         if (sig !== state.lastPinnedSig) {
           state.lastPinnedSig = sig;
           state.livePinnedItems = vis.live_map_items;
@@ -4100,27 +4055,6 @@ async function triggerDetectRun() {
   } finally {
     btn.disabled = false;
   }
-}
-
-function downloadArchiveGeoJSON() {
-  const run = state.archiveRun;
-  if (!run || !(run.items || []).length) {
-    showToast('Нет объектов', 'В выбранном вылете нет картографированных находок', 'warn');
-    return;
-  }
-  const content = run.geojson ? JSON.stringify(run.geojson, null, 2) : buildGeoJSONFromItems(run.items, run.run);
-  downloadBlob(`waste_map_${run.run}.geojson`, 'application/geo+json;charset=utf-8', content);
-  showToast('GeoJSON скачан', `Файл waste_map_${run.run}.geojson`, 'ok');
-}
-
-function downloadArchiveCSV() {
-  const run = state.archiveRun;
-  if (!run || !(run.items || []).length) {
-    showToast('Нет объектов', 'В выбранном вылете нет картографированных находок', 'warn');
-    return;
-  }
-  downloadBlob(`waste_map_${run.run}.csv`, 'text/csv;charset=utf-8', buildCSVFromItems(run.items));
-  showToast('CSV скачан', `Файл waste_map_${run.run}.csv`, 'ok');
 }
 
 /* =========================================================================

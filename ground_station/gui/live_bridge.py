@@ -38,6 +38,9 @@ if str(ROOT) not in sys.path:
 from ground_station.gui.sim_engine import PioneerSimulator  # noqa: E402
 from ground_station.gui.uplink_relay import UplinkRelayClient, normalize_server_url  # noqa: E402
 from ground_station.mapping.mapper import CameraModel  # noqa: E402
+from ground_station.vision.local_models import (  # noqa: E402
+    COCO_PACKAGING, MISSING_MODEL, available_models, is_coco, load_model, resolve_model,
+)
 
 DEFAULT_RECEIVED_DIR = ROOT / "pioneer_kit" / "received"
 LIVE_CAPTURES_DIR = DEFAULT_RECEIVED_DIR / "live_session"
@@ -49,13 +52,6 @@ AUTO_PIN_INTERVAL_S = 1.2
 SPATIAL_NMS_RADIUS_M = 0.28
 
 DRONE_SSID_RE = re.compile(r"(pmini2|mini2|pioneer|geoscan)", re.IGNORECASE)
-
-COCO_TRASH = {
-    "bottle", "cup", "wine glass", "bowl", "fork", "knife", "spoon", "banana", "apple",
-    "orange", "sandwich", "pizza", "donut", "cake", "book", "scissors", "toothbrush",
-    "cell phone", "remote", "handbag", "backpack", "umbrella", "sports ball", "frisbee",
-    "vase", "teddy bear", "mouse", "keyboard", "tie", "suitcase", "broccoli", "carrot", "hot dog",
-}
 
 _TAILSCALE_URL_CACHE: Tuple[float, List[str]] = (0.0, [])
 _TAILSCALE_CACHE_LOCK = threading.Lock()
@@ -352,7 +348,6 @@ def _ensure_bgr(img: Any) -> Any:
 class DroneBridge:
     def __init__(self, received_dir: Optional[Path] = None, sim_enabled: bool = False) -> None:
         self.received_dir = (received_dir or DEFAULT_RECEIVED_DIR).resolve()
-        self.live_captures_dir = self.received_dir / "live_session"
 
         self.host = "10.42.0.1"
         self.agent_port = 8866
@@ -401,8 +396,8 @@ class DroneBridge:
         self.yolo_weights: str = self._pick_default_weights()
         self.yolo_device: str = self._pick_default_device()
         self.yolo_conf: float = 0.30
-        self.trash_only: bool = False
-        self.auto_pin: bool = False
+        self.trash_only: bool = True
+        self.auto_pin: bool = True
         self._last_auto_pin_ts: float = 0.0
 
         self._model: Any = None
@@ -427,6 +422,14 @@ class DroneBridge:
         self._detections_main: List[Dict[str, Any]] = []
         self._detections_opt: List[Dict[str, Any]] = []
         self._yolo_ready: bool = False
+        self._yolo_error = ""
+        self._effective_device = ""
+        self._vision_generation = 0
+        self._frame_source = ""
+        self._frame_pose = None
+        self._frame_time = 0.0
+        # The detector retains the input image and pose for each completed result.
+        self._pin_samples = {}
 
         self._main_fps: float = 0.0
         self._opt_fps: float = 0.0
@@ -446,7 +449,14 @@ class DroneBridge:
 
         # Зафиксированные на карте объекты в текущей живой сессии (с Spatial NMS)
         self._map_lock = threading.Lock()
-        self.live_map_items: List[Dict[str, Any]] = []
+        self._saved_maps = {}
+        for session in ("live_session", "live_simulator"):
+            file = self.received_dir / session / "detections.json"
+            if file.is_file():
+                report = json.loads(file.read_text(encoding="utf-8"))
+                self._saved_maps[session] = report["items"]
+            else:
+                self._saved_maps[session] = []
 
         if self.sim_enabled:
             self.ensure_vision_running()
@@ -500,29 +510,30 @@ class DroneBridge:
         return devs[0] if devs else "cpu"
 
     def _pick_default_weights(self) -> str:
-        for cand in (
-            "yolo26x_int8_openvino_model",
-            "yolo26n_int8_openvino_model",
-            "yolo26x_openvino_model",
-            "yolo26n_openvino_model",
-            "yolo26x.pt",
-            "yolo26n.pt",
-        ):
-            if (ROOT / cand).exists():
-                return cand
-        return "yolo26x.pt"
+        models = self.available_models()
+        return models[0] if models else ""
 
     def available_models(self) -> List[str]:
-        found: List[str] = []
-        for p in sorted(ROOT.glob("yolo26*.pt")):
-            found.append(p.name)
-        for p in sorted(ROOT.glob("*openvino_model")):
-            if p.is_dir():
-                found.append(p.name)
-        for d in ("yolo26x.pt", "yolo26n.pt"):
-            if d not in found:
-                found.append(d)
-        return found
+        return available_models(ROOT)
+
+    @property
+    def live_session_name(self):
+        return "live_simulator" if self.sim_enabled else "live_session"
+
+    @property
+    def live_map_items(self):
+        return self._saved_maps[self.live_session_name]
+
+    def _save_map(self, session, items):
+        run_dir = self.received_dir / session
+        run_dir.mkdir(parents=True, exist_ok=True)
+        dest = run_dir / "detections.json"
+        tmp = dest.with_suffix(".tmp")
+        report = {"run": session, "mode": "live", "coordinate_system": "local_right_forward_m",
+                  "is_demo": session == "live_simulator", "items": items, "total_objects": len(items)}
+        tmp.write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
+        tmp.replace(dest)
+        self._saved_maps[session] = items
 
     # ------------------------------------------------------------------ Operating Modes (Simulator / Relay / Direct / Offline)
     def is_relay_receiving(self) -> bool:
@@ -538,6 +549,11 @@ class DroneBridge:
         return "offline"
 
     def toggle_simulator(self, enabled: bool) -> Dict[str, Any]:
+        if bool(enabled) != self.sim_enabled:
+            status = self._fast_cached_drone_status()
+            if isinstance(status, dict) and (status.get("fly_state") in ("ARMED", "IN_SKY")
+                                            or status.get("mission_active") or status.get("manual_hover_active")):
+                return {"ok": False, "error": "Дождитесь посадки перед сменой режима"}
         self.sim_enabled = bool(enabled)
         self._yolo_ready = False
         self.ensure_vision_running()
@@ -550,6 +566,8 @@ class DroneBridge:
 
     def configure_relay_client(self, enabled: bool, server_url: str = "") -> Dict[str, Any]:
         if enabled:
+            if self.sim_enabled:
+                return {"ok": False, "error": "Выключите симулятор перед передачей с борта"}
             my_host = platform.node().lower().split(".")[0].replace("v2", "")
             norm_u = (server_url or "").lower()
             if (my_host and len(my_host) >= 5 and my_host in norm_u) or self.is_relay_receiving():
@@ -571,12 +589,10 @@ class DroneBridge:
 
     def ingest_relay_push(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Принимает пакет телеметрии + кадров MAIN/OPT от полевого UplinkRelayClient и отдаёт очередь команд."""
+        if self.sim_enabled:
+            return {"ok": False, "error": "Станция работает в симуляторе", "commands": []}
         import cv2
         import numpy as np
-
-        expected_token = os.environ.get("RELAY_TOKEN", "").strip()
-        if expected_token and str(payload.get("token") or "") != expected_token:
-            return {"ok": False, "error": "Invalid relay token", "commands": []}
 
         main_bgr = None
         opt_bgr = None
@@ -605,8 +621,6 @@ class DroneBridge:
         with self._relay_cmd_cond:
             self._relay_last_ts = time.time()
             if isinstance(raw_status, dict):
-                if self.sim_enabled:
-                    self.sim_enabled = False
                 st_copy = dict(raw_status)
                 st_copy["source"] = "relay"
                 self._relay_status = st_copy
@@ -759,11 +773,16 @@ class DroneBridge:
 
         # 2. Cloud Relay Receiver Mode (enqueue for field laptop's UplinkRelayClient)
         if self.is_relay_receiving():
-            return self._send_relay_command(norm_path, body, wait_s=2.5, allow_queued=True)
+            result = self._send_relay_command(norm_path, body, wait_s=2.5, allow_queued=False)
+            if result.get("ok") and norm_path in ("/flight/takeoff", "/mission/start"):
+                self.ensure_vision_running()
+            return result
 
         # 3. Direct Onboard Agent (:8866)
         try:
             res = self.agent_post_json(norm_path, body)
+            if res.get("ok") and norm_path in ("/flight/takeoff", "/mission/start"):
+                self.ensure_vision_running()
             if norm_path in ("/mission/stop", "/land"):
                 self._outbox_wake.set()
             return res
@@ -790,6 +809,9 @@ class DroneBridge:
                     break
                 self._relay_cmd_cond.wait(timeout=rem)
             res_item = self._relay_cmd_results.pop(cmd_id, None)
+            if res_item is None and not allow_queued and cmd in self._relay_cmd_queue:
+                self._relay_cmd_queue.remove(cmd)
+                return {"ok": False, "error": "Ретранслятор не забрал команду до истечения таймаута"}
 
         if res_item is not None:
             resp_obj = res_item.get("response")
@@ -806,7 +828,7 @@ class DroneBridge:
             }
         if allow_queued:
             return {"ok": True, "queued": True, "command_id": cmd_id}
-        return {"ok": False, "error": "Таймаут ожидания ответа от полевого Mac-ретранслятора"}
+        return {"ok": False, "error": "Команда передана. Ответ ретранслятора не получен, проверьте телеметрию"}
 
     def _collect_local_host_state(self, include_scan: bool = False) -> Dict[str, Any]:
         cur = get_current_wifi_info()
@@ -832,6 +854,9 @@ class DroneBridge:
         return {"ok": False, "error": f"Unknown host command: {path}"}
 
     def get_effective_wifi_current(self) -> Dict[str, Any]:
+        if self.sim_enabled:
+            return {"ssid": None, "source": "simulator", "agent_alive": False,
+                    "drone_reachable": False, "platform": platform.system()}
         if self.is_relay_receiving():
             with self._relay_lock:
                 rcur = dict(self._relay_wifi_current) if isinstance(self._relay_wifi_current, dict) else None
@@ -848,6 +873,8 @@ class DroneBridge:
         return info
 
     def get_effective_wifi_networks(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        if self.sim_enabled:
+            return []
         if self.is_relay_receiving():
             with self._relay_lock:
                 cached = list(self._relay_wifi_networks) if isinstance(self._relay_wifi_networks, list) else None
@@ -867,6 +894,8 @@ class DroneBridge:
         return scan_wifi_networks()
 
     def connect_effective_wifi(self, ssid: str, password: str = "geoscan123") -> Dict[str, Any]:
+        if self.sim_enabled:
+            return {"ok": False, "error": "Выключите симулятор перед подключением Wi-Fi"}
         if self.is_relay_receiving():
             return self._send_relay_command(
                 "/host/wifi/connect",
@@ -882,6 +911,8 @@ class DroneBridge:
         ssh_user: str = "pioneermini",
         ssh_pass: str = "geoscan123",
     ) -> Dict[str, Any]:
+        if self.sim_enabled:
+            return {"ok": False, "error": "Выключите симулятор перед подключением к дрону"}
         if self.is_relay_receiving():
             res = self._send_relay_command(
                 "/host/drone/connect",
@@ -912,13 +943,16 @@ class DroneBridge:
 
             if self.is_agent_alive():
                 cur_st = self.agent_get_json("/status")
-                if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION and cur_st.get("servo_int_fix") is True:
+                if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION and cur_st.get("flight_revision") == 2:
                     self.sim_enabled = False
                     self._direct_status = cur_st
                     self._direct_last_ts = time.time()
                     self.ensure_vision_running()
                     self._outbox_wake.set()
                     return {"ok": True, "already_running": True, "host": self.host, "status": cur_st}
+
+                if cur_st.get("fly_state") != "ON_LAND" or cur_st.get("mission_active") or cur_st.get("manual_hover_active"):
+                    return {"ok": False, "error": "Дождитесь посадки перед обновлением бортового агента"}
 
             agent_src = ROOT / "pioneer_kit" / "drone_agent.py"
             if not agent_src.is_file():
@@ -996,7 +1030,7 @@ expect {{
             for _ in range(44):
                 if self.is_agent_alive():
                     cur_st = self.agent_get_json("/status")
-                    if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION:
+                    if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION and cur_st.get("flight_revision") == 2:
                         self.sim_enabled = False
                         self._direct_status = cur_st
                         self._direct_last_ts = time.time()
@@ -1099,26 +1133,32 @@ expect {{
         camera_target: Optional[str] = None,
         auto_pin: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        if enabled is not None:
-            self.yolo_enabled = bool(enabled)
-            if not self.yolo_enabled:
-                with self._frame_lock:
-                    self._detections_main = []
-                    self._detections_opt = []
-                    self._yolo_ms = 0.0
-        if weights is not None and str(weights).strip():
-            self.yolo_weights = str(weights).strip()
-        if device is not None and str(device).strip():
-            self.yolo_device = str(device).strip()
-        if conf is not None:
-            self.yolo_conf = max(0.05, min(0.95, float(conf)))
-        if trash_only is not None:
-            self.trash_only = bool(trash_only)
-        chosen_target = camera_target if camera_target is not None else target
-        if chosen_target is not None and str(chosen_target).strip().lower() in ("main", "opt", "both"):
-            self.yolo_target = str(chosen_target).strip().lower()
-        if auto_pin is not None:
-            self.auto_pin = bool(auto_pin)
+        model_name = str(weights or "").strip()
+        if model_name and model_name not in self.available_models():
+            raise ValueError(MISSING_MODEL)
+        with self._frame_lock:
+            self._vision_generation += 1
+            self._pin_samples.clear()
+            self._detections_main = []
+            self._detections_opt = []
+            self._yolo_ms = 0.0
+            self._yolo_ready = False
+            self._yolo_error = ""
+            if enabled is not None:
+                self.yolo_enabled = bool(enabled)
+            if model_name:
+                self.yolo_weights = model_name
+            if device is not None and str(device).strip():
+                self.yolo_device = str(device).strip()
+            if conf is not None:
+                self.yolo_conf = max(0.05, min(0.95, float(conf)))
+            if trash_only is not None:
+                self.trash_only = bool(trash_only)
+            chosen_target = camera_target if camera_target is not None else target
+            if chosen_target in ("main", "opt", "both"):
+                self.yolo_target = chosen_target
+            if auto_pin is not None:
+                self.auto_pin = bool(auto_pin)
         return self.vision_state()
 
     def vision_state(self) -> Dict[str, Any]:
@@ -1145,6 +1185,10 @@ expect {{
             "opt_stream_connected": opt_conn,
             "stream_error": stream_err,
             "yolo_enabled": self.yolo_enabled,
+            "yolo_ready": self.yolo_enabled and self._yolo_ready and stream_conn,
+            "yolo_error": self._yolo_error or (MISSING_MODEL if not self.yolo_weights else ""),
+            "inference_device": self._effective_device,
+            "live_session": self.live_session_name,
             "target": self.yolo_target,
             "camera_target": self.yolo_target,
             "yolo_weights": self.yolo_weights,
@@ -1165,17 +1209,16 @@ expect {{
         }
 
     def _resolve_model_source(self, weights: str, device: str) -> Tuple[str, bool]:
-        wpath = ROOT / weights
-        if wpath.is_dir() and "openvino" in wpath.name:
-            return str(wpath), True
-        if device in ("openvino:cpu", "intel:npu") and weights.endswith(".pt"):
-            stem = Path(weights).stem
-            for cand in (f"{stem}_int8_openvino_model", f"{stem}_openvino_model"):
-                cpath = ROOT / cand
-                if cpath.is_dir():
-                    return str(cpath), True
-        source = str(wpath) if wpath.exists() else weights
-        return source, ("openvino" in Path(source).name and Path(source).is_dir())
+        if not weights or weights not in self.available_models():
+            raise FileNotFoundError(MISSING_MODEL)
+        path = resolve_model(weights, ROOT)
+        if device in ("openvino:cpu", "intel:npu") and path.suffix == ".pt":
+            alternatives = (f"{path.stem}_int8_openvino_model", f"{path.stem}_openvino_model")
+            for candidate in alternatives:
+                if candidate in self.available_models():
+                    path = resolve_model(candidate, ROOT)
+                    break
+        return str(path), path.is_dir()
 
     def _get_model(self) -> Tuple[Any, bool]:
         with self._model_lock:
@@ -1193,10 +1236,8 @@ expect {{
                 except Exception:
                     pass
 
-            from ultralytics import YOLO
-
             source, is_ov = self._resolve_model_source(self.yolo_weights, self.yolo_device)
-            self._model = YOLO(source, task="detect")
+            self._model = load_model(source)
             self._model_key = key
             self._model_is_openvino = is_ov
             return self._model, self._model_is_openvino
@@ -1302,12 +1343,11 @@ expect {{
             conf = round(float(d.get("conf", 0.88)), 3)
             if conf < self.yolo_conf:
                 continue
-            if self.trash_only and cls_name not in COCO_TRASH:
-                continue
             out.append({
                 "class": cls_name,
                 "conf": conf,
                 "bbox": [int(v) for v in d["bbox"]],
+                "source": "simulator",
                 "camera": cam_name,
             })
         return out
@@ -1388,6 +1428,10 @@ expect {{
                     self._main_connected = False
                     self._opt_connected = False
                     self._stream_connected = False
+                    self._pin_samples.clear()
+                    self._detections_main = []
+                    self._detections_opt = []
+                    self._yolo_ready = False
                     self._main_fps = 0.0
                     self._opt_fps = 0.0
                     self._vision_fps = 0.0
@@ -1400,12 +1444,6 @@ expect {{
             self._stream_error = ""
 
             with self._frame_lock:
-                self._sim_main_dets = sim_main_dets
-                self._sim_opt_dets = sim_opt_dets
-                if self.sim_enabled and self.yolo_enabled and not self._yolo_ready:
-                    self._detections_main = self._filter_sim_dets(sim_main_dets, "main")
-                    self._detections_opt = self._filter_sim_dets(sim_opt_dets, "opt")
-
                 draw_main_dets = (
                     list(self._detections_main)
                     if (self.yolo_enabled and self.yolo_target in ("main", "both"))
@@ -1474,7 +1512,19 @@ expect {{
                 if opt_frames >= 2:
                     self._opt_fps = round(opt_frames / (now - t_fps), 1)
 
+            pose = self._fast_cached_drone_status()
             with self._frame_lock:
+                if self._frame_source != mode_label:
+                    self._detections_main = []
+                    self._detections_opt = []
+                    self._pin_samples.clear()
+                    self._vision_generation += 1
+                    self._yolo_ready = False
+                self._frame_source = mode_label
+                self._frame_pose = pose
+                self._frame_time = time.monotonic()
+                self._sim_main_dets = sim_main_dets
+                self._sim_opt_dets = sim_opt_dets
                 if main_bgr is not None:
                     self._raw_main_bgr = main_bgr
                     self._latest_raw_bgr = main_bgr
@@ -1537,12 +1587,13 @@ expect {{
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         names = res.names
-        is_coco = len(names) == 80 and "bottle" in names.values()
+        self._effective_device = str(getattr(getattr(model, "predictor", None), "device", kwargs.get("device", "auto")))
+        filter_packaging = self.trash_only and is_coco(names)
         dets_out: List[Dict[str, Any]] = []
         for box in res.boxes:
             cls_id = int(box.cls[0].item())
             cls_name = str(names.get(cls_id, cls_id))
-            if self.trash_only and is_coco and cls_name not in COCO_TRASH:
+            if filter_packaging and cls_name not in COCO_PACKAGING:
                 continue
             conf = round(float(box.conf[0].item()), 3)
             x1, y1, x2, y2 = [int(round(v)) for v in box.xyxy[0].tolist()]
@@ -1550,6 +1601,7 @@ expect {{
                 "class": cls_name,
                 "conf": conf,
                 "bbox": [x1, y1, x2, y2],
+                "source": "yolo",
                 "camera": cam_name,
             })
         return dets_out, elapsed_ms
@@ -1579,6 +1631,10 @@ expect {{
                 continue
 
             with self._frame_lock:
+                generation = self._vision_generation
+                source = self._frame_source
+                pose = self._frame_pose
+                frame_time = self._frame_time
                 stream_active = self._stream_connected
                 main_frame = self._raw_main_bgr.copy() if (self._main_connected and self._raw_main_bgr is not None) else None
                 opt_frame = self._raw_opt_bgr.copy() if (self._opt_connected and self._raw_opt_bgr is not None) else None
@@ -1618,48 +1674,41 @@ expect {{
             chosen_frame = main_frame if cam_to_run == "main" else opt_frame
             chosen_sim = sim_main if cam_to_run == "main" else sim_opt
 
+            sim_frame = source == "SIM 3D"
+            error = ""
             try:
-                yolo_dets, ms = self._predict_single_frame(chosen_frame, cam_to_run)
-                if self.sim_enabled:
-                    final_dets = self._merge_with_sim_dets(yolo_dets, chosen_sim, cam_to_run)
-                else:
-                    final_dets = yolo_dets
-
-                with self._frame_lock:
-                    self._yolo_ms = ms
-                    self._yolo_ready = True
-                    if cam_to_run == "main":
-                        self._detections_main = final_dets
-                    else:
-                        self._detections_opt = final_dets
+                final_dets, ms = self._predict_single_frame(chosen_frame, cam_to_run)
+                if sim_frame:
+                    for det in final_dets:
+                        det["source"] = "simulator_yolo"
+                    final_dets = self._merge_with_sim_dets(final_dets, chosen_sim, cam_to_run)
             except Exception as exc:
-                self._stream_error = f"YOLO: {exc}"
-                if self.sim_enabled:
-                    fallback = self._filter_sim_dets(chosen_sim, cam_to_run)
-                    with self._frame_lock:
-                        if cam_to_run == "main":
-                            self._detections_main = fallback
-                        else:
-                            self._detections_opt = fallback
-                time.sleep(0.25)
-                continue
+                error = str(exc)
+                ms = 0.0
+                final_dets = self._filter_sim_dets(chosen_sim, cam_to_run) if sim_frame else []
 
-            # Auto-Pin с Spatial NMS (0.28 м) во время полёта (IN_SKY), не чаще 1 раза в 1.2 с
-            if self.auto_pin and (time.monotonic() - self._last_auto_pin_ts) >= AUTO_PIN_INTERVAL_S:
-                with self._frame_lock:
-                    has_dets = bool(
-                        (self.yolo_target in ("main", "both") and self._detections_main)
-                        or (self.yolo_target in ("opt", "both") and self._detections_opt)
-                    )
-                if has_dets:
-                    st = self._fast_cached_drone_status()
-                    if st and st.get("fly_state") == "IN_SKY":
-                        self._last_auto_pin_ts = time.monotonic()
-                        try:
-                            self.capture_and_pin_detections(camera="auto", save_full_snapshot=False)
-                        except Exception:
-                            pass
+            with self._frame_lock:
+                if generation != self._vision_generation or not self._stream_connected or sim_frame != self.sim_enabled:
+                    continue
+                self._yolo_ms = ms
+                self._yolo_ready = not error
+                self._yolo_error = error
+                self._pin_samples[cam_to_run] = (chosen_frame, final_dets, pose, source, frame_time)
+                if cam_to_run == "main":
+                    self._detections_main = final_dets
+                else:
+                    self._detections_opt = final_dets
 
+            if (self.auto_pin and final_dets and pose and pose.get("fly_state") == "IN_SKY"
+                    and time.monotonic() - self._last_auto_pin_ts >= AUTO_PIN_INTERVAL_S):
+                self._last_auto_pin_ts = time.monotonic()
+                try:
+                    self.capture_and_pin_detections(camera=cam_to_run, save_full_snapshot=False)
+                except (OSError, ValueError) as exc:
+                    self._stream_error = f"Карта: {exc}"
+
+            if error:
+                time.sleep(0.5)
             time.sleep(0.015)
 
     def _fast_cached_drone_status(self) -> Optional[Dict[str, Any]]:
@@ -1668,7 +1717,7 @@ expect {{
         if self.is_relay_receiving():
             with self._relay_lock:
                 return dict(self._relay_status) if isinstance(self._relay_status, dict) else None
-        if self._direct_status is not None and (time.time() - self._direct_last_ts) < 2.5:
+        if self._direct_status is not None and (time.time() - self._direct_last_ts) < 0.20:
             return dict(self._direct_status)
         try:
             st = self.agent_get_json("/status", timeout=0.8)
@@ -1808,73 +1857,53 @@ expect {{
         import cv2
 
         req_cam = (camera or "auto").strip().lower()
+        session = self.live_session_name
+        is_sim = session == "live_simulator"
+        sources = []
         with self._frame_lock:
-            main_frame = self._raw_main_bgr.copy() if (self._main_connected and self._raw_main_bgr is not None) else None
-            opt_frame = self._raw_opt_bgr.copy() if (self._opt_connected and self._raw_opt_bgr is not None) else None
-            main_dets = list(self._detections_main)
-            opt_dets = list(self._detections_opt)
-
-        sources: List[Tuple[str, Any, List[Dict[str, Any]]]] = []
-        if req_cam == "main":
-            if main_frame is not None:
-                sources.append(("main", main_frame, main_dets))
-        elif req_cam == "opt":
-            if opt_frame is not None:
-                sources.append(("opt", opt_frame, opt_dets))
-        else:  # "auto" / "both"
-            if main_frame is not None and (self.yolo_target in ("main", "both") or opt_frame is None):
-                sources.append(("main", main_frame, main_dets))
-            if opt_frame is not None and (self.yolo_target in ("opt", "both") or main_frame is None):
-                if all(s[0] != "opt" for s in sources):
-                    sources.append(("opt", opt_frame, opt_dets))
+            for cam_name, (frame, dets, pose, source, stamp) in self._pin_samples.items():
+                connected = self._main_connected if cam_name == "main" else self._opt_connected
+                selected = req_cam == cam_name or (req_cam in ("both", "auto") and self.yolo_target in ("both", cam_name))
+                if connected and selected and (source == "SIM 3D") == is_sim and self._frame_source == source:
+                    sources.append((cam_name, frame, dets, pose))
 
         if not sources:
-            return {"ok": False, "error": "Нет активного видеокадра с камер MAIN/OPT"}
-
-        self.live_captures_dir.mkdir(parents=True, exist_ok=True)
-        crops_dir = self.live_captures_dir / "crops"
-        crops_dir.mkdir(exist_ok=True)
-
-        # Поза дрона относительно носа [fwd_m, right_m, dz] и текущий угол сервоподвеса MAIN
-        drone_fwd, drone_right, dz, gimbal_deg = 0.0, 0.0, 1.35, -80.0
-        st = self._fast_cached_drone_status()
-        if isinstance(st, dict):
-            if st.get("gimbal_deg") is not None:
-                gimbal_deg = float(st["gimbal_deg"])
-            nose = st.get("nose_position")
-            rel = st.get("rel_position")
-            raw_z = 0.0
-            if isinstance(nose, (list, tuple)) and len(nose) >= 3:
-                drone_fwd = float(nose[0])
-                drone_right = float(nose[1])
-                raw_z = float(nose[2])
-            elif isinstance(rel, (list, tuple)) and len(rel) >= 3:
-                drone_fwd = float(rel[0])
-                drone_right = -float(rel[1])
-                raw_z = float(rel[2])
-            dist_val = st.get("dist_m")
-            if isinstance(dist_val, (int, float)) and dist_val > 0.25:
-                dz = float(dist_val)
-            elif raw_z > 0.25:
-                dz = raw_z
-
+            return {"ok": False, "error": "Ожидается результат обработки кадра выбранной камеры"}
+        run_dir = self.received_dir / session
+        crops_dir = run_dir / "crops"
+        crops_dir.mkdir(parents=True, exist_ok=True)
         snap_url = ""
         if save_full_snapshot:
-            snap_name = f"snap_{time.strftime('%H%M%S')}_{int((time.time() % 1) * 1000):03d}.jpg"
-            cv2.imwrite(str(self.live_captures_dir / snap_name), sources[0][1])
-            snap_url = f"/files/live_session/{snap_name}"
+            snap_name = f"snap_{uuid.uuid4().hex}.jpg"
+            if not cv2.imwrite(str(run_dir / snap_name), sources[0][1]):
+                raise OSError("Не удалось сохранить снимок камеры")
+            snap_url = f"/files/{session}/{snap_name}"
 
-        added_count = 0
-        updated_count = 0
-        now_hms = time.strftime("%H:%M:%S")
-
-        for cam_name, frame, dets in sources:
+        observations = []
+        missing_pose = False
+        for cam_name, frame, dets, st in sources:
+            if not dets:
+                continue
+            st = st or {}
+            nose = st.get("nose_position")
+            if not isinstance(nose, (list, tuple)) or len(nose) < 3:
+                missing_pose = True
+                continue
+            drone_fwd, drone_right, height = (float(v) for v in nose[:3])
+            distance = st.get("dist_m")
+            dz = distance if isinstance(distance, (int, float)) and distance > 0.1 else height
+            yaw = st.get("yaw_deg")
+            yaw0 = st.get("yaw0_deg")
+            gimbal_deg = -90.0 if cam_name == "opt" else st.get("gimbal_deg")
+            if (not all(isinstance(v, (int, float)) and math.isfinite(v)
+                        for v in (drone_fwd, drone_right, dz, yaw, yaw0, gimbal_deg)) or dz <= 0.1):
+                missing_pose = True
+                continue
             h, w = frame.shape[:2]
-            if cam_name == "opt":
-                cam_model = CameraModel.from_fov(w, h, fov_h_deg=84.0, gimbal_deg=-90.0, forward_deg=90.0)
-            else:
-                cam_model = CameraModel.from_fov(w, h, fov_h_deg=70.0, gimbal_deg=gimbal_deg, forward_deg=90.0)
-
+            cam_model = CameraModel.from_fov(
+                w, h, fov_h_deg=84.0 if cam_name == "opt" else 70.0,
+                gimbal_deg=gimbal_deg, forward_deg=90.0 + yaw - yaw0,
+            )
             for det in dets:
                 x1, y1, x2, y2 = [int(v) for v in det["bbox"]]
                 u = (x1 + x2) / 2.0
@@ -1883,16 +1912,10 @@ expect {{
                 else:
                     v = float(y2) if gimbal_deg > -45.0 else (y1 + y2) / 2.0
 
-                off = cam_model.pixel_to_offset(u, v, dz)
-                if off is None:
-                    # Луч выше горизонта (например, сетка ограждения при gimbal +10°) — не наносим на пол!
+                xy = cam_model.pixel_to_room(u, v, drone_right, drone_fwd, dz)
+                if xy is None:
                     continue
-
-                off_fwd, off_right = off
-                item_fwd = round(drone_fwd + off_fwd, 3)
-                item_right = round(drone_right + off_right, 3)
-                x_m = item_right
-                y_m = item_fwd
+                x_m, y_m = xy
                 cls_name = str(det.get("class", "waste"))
                 conf = round(float(det.get("conf", 0.0)), 3)
 
@@ -1903,64 +1926,41 @@ expect {{
                 cx2, cy2 = min(w, x2 + pad_x), min(h, y2 + pad_y)
                 crop_img = frame[cy1:cy2, cx1:cx2]
 
-                with self._map_lock:
-                    matched_item: Optional[Dict[str, Any]] = None
-                    best_dist = SPATIAL_NMS_RADIUS_M
-                    for existing in self.live_map_items:
-                        if existing.get("class") != cls_name:
-                            continue
-                        dist = math.hypot(float(existing["x_m"]) - x_m, float(existing["y_m"]) - y_m)
-                        if dist <= best_dist:
-                            best_dist = dist
-                            matched_item = existing
+                observations.append((cls_name, conf, x_m, y_m, cam_name, det["source"], crop_img))
 
-                    if matched_item is not None:
-                        prev_obs = int(matched_item.get("observations", 1))
-                        w_prev = max(0.05, float(matched_item.get("conf", 0.5))) * prev_obs
-                        w_new = max(0.05, conf)
-                        w_tot = w_prev + w_new
-                        new_x = round((float(matched_item["x_m"]) * w_prev + x_m * w_new) / w_tot, 3)
-                        new_y = round((float(matched_item["y_m"]) * w_prev + y_m * w_new) / w_tot, 3)
-                        matched_item["x_m"] = new_x
-                        matched_item["y_m"] = new_y
-                        matched_item["right_m"] = new_x
-                        matched_item["fwd_m"] = new_y
-                        matched_item["observations"] = prev_obs + 1
-                        if conf > float(matched_item.get("conf", 0.0)):
-                            matched_item["conf"] = conf
-                            matched_item["confidence"] = conf
-                            matched_item["camera"] = cam_name
-                            matched_item["time"] = now_hms
-                            crop_fname = f"live_{int(matched_item['id']):03d}.jpg"
-                            if crop_img.size > 0:
-                                cv2.imwrite(str(crops_dir / crop_fname), crop_img)
-                            matched_item["crop_url"] = f"/files/live_session/crops/{crop_fname}"
-                        updated_count += 1
-                    else:
-                        item_id = len(self.live_map_items) + 1
-                        crop_fname = f"live_{item_id:03d}.jpg"
-                        if crop_img.size > 0:
-                            cv2.imwrite(str(crops_dir / crop_fname), crop_img)
-                        new_item = {
-                            "id": item_id,
-                            "class": cls_name,
-                            "class_name": cls_name,
-                            "conf": conf,
-                            "confidence": conf,
-                            "x_m": x_m,
-                            "y_m": y_m,
-                            "fwd_m": item_fwd,
-                            "right_m": item_right,
-                            "camera": cam_name,
-                            "observations": 1,
-                            "crop_url": f"/files/live_session/crops/{crop_fname}",
-                            "time": now_hms,
-                        }
-                        self.live_map_items.append(new_item)
-                        added_count += 1
-
+        if missing_pose and not observations:
+            return {"ok": False, "error": "Нет позиции, высоты или курса для проекции этого кадра", "snapshot": snap_url}
+        added_count = updated_count = 0
         with self._map_lock:
-            items_snapshot = list(self.live_map_items)
+            # Work on a copy: a failed disk write must not partially publish a map.
+            items_snapshot = [dict(item) for item in self._saved_maps[session]]
+            for cls_name, conf, x_m, y_m, cam_name, provenance, crop in observations:
+                matches = (i for i in items_snapshot if i["class"] == cls_name)
+                best = min(matches, key=lambda i: math.hypot(i["x_m"] - x_m, i["y_m"] - y_m), default=None)
+                if best and math.hypot(best["x_m"] - x_m, best["y_m"] - y_m) <= SPATIAL_NMS_RADIUS_M:
+                    n = best["observations"]
+                    old_w = max(0.05, best["conf"]) * n
+                    new_w = max(0.05, conf)
+                    x_m = round((best["x_m"] * old_w + x_m * new_w) / (old_w + new_w), 3)
+                    y_m = round((best["y_m"] * old_w + y_m * new_w) / (old_w + new_w), 3)
+                    best["observations"] += 1
+                    updated_count += 1
+                else:
+                    best = {"id": len(items_snapshot) + 1, "class": cls_name, "class_name": cls_name,
+                            "observations": 1, "conf": -1.0}
+                    items_snapshot.append(best)
+                    added_count += 1
+                best.update(x_m=x_m, y_m=y_m, right_m=x_m, fwd_m=y_m)
+                if conf > best["conf"]:
+                    best.update(conf=conf, confidence=conf, camera=cam_name, source=provenance,
+                                time=time.strftime("%H:%M:%S"))
+                    if crop.size > 0:
+                        filename = f"live_{best['id']:03d}_{uuid.uuid4().hex[:8]}.jpg"
+                        if not cv2.imwrite(str(crops_dir / filename), crop):
+                            raise OSError("Не удалось сохранить изображение находки")
+                        best["crop_url"] = f"/files/{session}/crops/{filename}"
+            if observations:
+                self._save_map(session, items_snapshot)
 
         return {
             "ok": True,
@@ -1972,4 +1972,4 @@ expect {{
 
     def clear_live_map(self) -> None:
         with self._map_lock:
-            self.live_map_items.clear()
+            self._save_map(self.live_session_name, [])

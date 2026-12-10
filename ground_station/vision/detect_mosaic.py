@@ -41,14 +41,7 @@ from ground_station.mapping.mapper import (  # noqa: E402
     spatial_deduplicate,
 )
 
-# Классы COCO, которые на полу почти всегда являются мусором. Применяется автоматически,
-# только если загружена стандартная COCO-модель (80 классов). Своя модель — без фильтра.
-COCO_TRASH = {
-    "bottle", "cup", "wine glass", "bowl", "fork", "knife", "spoon", "banana", "apple",
-    "orange", "sandwich", "pizza", "donut", "cake", "book", "scissors", "toothbrush",
-    "cell phone", "remote", "handbag", "backpack", "umbrella", "sports ball", "frisbee",
-    "vase", "teddy bear", "mouse", "keyboard", "tie", "suitcase", "broccoli", "carrot", "hot dog",
-}
+from ground_station.vision.local_models import COCO_PACKAGING, is_coco, load_model
 
 
 # --------------------------------------------------------------------------- инференс
@@ -92,9 +85,7 @@ class Detector:
     def __init__(self, weights: str, device: str = "auto", conf: float = 0.30,
                  imgsz: int = 640, tile: int = 640, overlap: float = 0.2,
                  keep: Optional[set] = None, all_classes: bool = False):
-        from ultralytics import YOLO
-
-        self.model = YOLO(weights, task="detect")
+        self.model = load_model(weights)
         self.weights, self.device, self.conf = weights, device, conf
         self.imgsz, self.tile, self.overlap = imgsz, tile, overlap
         self.names: Dict[int, str] = {}
@@ -111,9 +102,8 @@ class Detector:
         self.elapsed_ms += (time.perf_counter() - started) * 1000.0
         if not self.names:
             self.names = {int(k): str(v) for k, v in res.names.items()}
-            if self.keep is None and not self.all_classes and len(self.names) == 80 \
-                    and "bottle" in self.names.values():
-                self.keep = COCO_TRASH
+            if self.keep is None and not self.all_classes and is_coco(self.names):
+                self.keep = COCO_PACKAGING
                 print("[i] Обнаружена стандартная COCO-модель: оставляю только классы, похожие на мусор "
                       "(отключить: --all-classes).", flush=True)
         out = []
@@ -175,21 +165,27 @@ def save_crop(image, bbox: Sequence[float], path: Path, pad: float = 0.12) -> Li
     return [int(round(v)) for v in bbox]
 
 
-def camera_for(width: int, height: int, args) -> CameraModel:
+def camera_for(width: int, height: int, args, frame=None, optical=False) -> CameraModel:
+    frame = frame or {}
+    forward = args.forward_deg + float(frame.get("yaw_relative_deg") or 0.0)
+    if optical:
+        return CameraModel.from_fov(width, height, 84.0, -90.0, forward)
+    gimbal = args.gimbal if frame.get("gimbal_deg") is None else float(frame["gimbal_deg"])
     if args.camera_profile:
-        return CameraModel.from_profile(args.camera_profile, width, height, args.gimbal, args.forward_deg)
-    return CameraModel.from_fov(width, height, args.fov, args.gimbal, args.forward_deg)
+        return CameraModel.from_profile(args.camera_profile, width, height, gimbal, forward)
+    return CameraModel.from_fov(width, height, args.fov, gimbal, forward)
 
 
 def frame_pose(frame: Dict, args) -> Tuple[float, float, float]:
-    target = frame.get("target_room_m")
-    if target and len(target) == 3:
-        x, y, z = (float(v) for v in target)
+    # V3 saved target_room_m in SDK FLU coordinates; its nose_target_m
+    # consistently means [forward, right, altitude].
+    if frame.get("position_room_m") is not None:
+        x, y, z = map(float, frame["position_room_m"])
+    elif frame.get("nose_target_m") is not None:
+        y, x, z = map(float, frame["nose_target_m"])
     else:
-        x, y, z = 0.0, 0.0, args.altitude
-    if args.altitude_override:
-        z = args.altitude
-    return x, y, z
+        x, y, z = map(float, frame.get("target_room_m") or (0, 0, args.altitude))
+    return x, y, args.altitude if args.altitude_override else z
 
 
 def draw_annotated(image, items, label_scale: float = 0.6):
@@ -299,7 +295,7 @@ def run_mosaic(run_dir: Path, detector: Detector, args, manifest: Dict):
     if ref:
         frame0 = dict(frame0, target_room_m=ref)
     drone_x, drone_y, altitude = frame_pose(frame0, args)
-    cam = camera_for(fw, fh, args)
+    cam = camera_for(fw, fh, args, frame0, str(frame0.get("file", "")).startswith("opt_"))
 
     crops = run_dir / "crops"
     crops.mkdir(exist_ok=True)
@@ -329,32 +325,43 @@ def run_frames(run_dir: Path, detector: Detector, args, manifest: Dict):
     observations: List[Observation] = []
     cam = None
     altitude = args.altitude
-    images = {}
+    first = None
+    first_image = None
     for frame in frames:
-        path = run_dir / frame["file"]
-        if not path.is_file():
-            print(f"[!] Пропускаю отсутствующий кадр {path.name}")
+        if not frame.get("file") and not frame.get("opt_file"):
             continue
-        image = read_image(path)
-        images[frame["file"]] = image
-        h, w = image.shape[:2]
-        cam = camera_for(w, h, args)
         drone_x, drone_y, altitude = frame_pose(frame, args)
-        for n, (bbox, score, cls) in enumerate(detector.detect(image), start=1):
-            u, v = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
-            xy = cam.pixel_to_room(u, v, drone_x, drone_y, altitude)
-            if xy is None:
+        # One record can have only OPT, or a synchronized MAIN/OPT pair.
+        for filename in dict.fromkeys((frame.get("file"), frame.get("opt_file"))):
+            if not filename:
                 continue
-            crop_name = f"crops/raw_{path.stem}_{n:02d}.jpg"
-            bbox_px = save_crop(image, bbox, run_dir / crop_name)
-            observations.append(Observation(detector.names.get(cls, str(cls)), round(score, 4), xy[0], xy[1],
-                                            frame["file"], bbox_px, center_quality(score, u, v, w, h), crop_name))
+            if Path(filename).name != filename:
+                raise ValueError(f"Недопустимое имя файла кадра: {filename}")
+            path = run_dir / filename
+            if not path.is_file():
+                print(f"[!] Пропускаю отсутствующий кадр {path.name}")
+                continue
+            image = read_image(path)
+            h, w = image.shape[:2]
+            optical = filename == frame.get("opt_file") or filename.startswith("opt_")
+            cam = camera_for(w, h, args, frame, optical)
+            if first_image is None:
+                first_image, first = image, filename
+            for n, (bbox, score, cls) in enumerate(detector.detect(image), start=1):
+                u, v = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
+                xy = cam.pixel_to_room(u, v, drone_x, drone_y, altitude)
+                if xy is None:
+                    continue
+                crop_name = f"crops/raw_{path.stem}_{n:02d}.jpg"
+                bbox_px = save_crop(image, bbox, run_dir / crop_name)
+                observations.append(Observation(detector.names.get(cls, str(cls)), round(score, 4), *xy,
+                                                filename, bbox_px, center_quality(score, u, v, w, h), crop_name))
+    if first_image is None:
+        raise ValueError("В архиве отсутствуют перечисленные в run.json изображения")
     items = spatial_deduplicate(observations, args.merge_radius)
     finalize_crops(run_dir, items)
-    first = frames[0]["file"]
-    if first in images:
-        first_items = [i for i in items if i.source == first]
-        write_jpg(run_dir / "annotated_map.jpg", draw_annotated(images[first], first_items), 94)
+    first_items = [i for i in items if i.source == first]
+    write_jpg(run_dir / "annotated_map.jpg", draw_annotated(first_image, first_items), 94)
     return items, cam, altitude, "frames"
 
 
@@ -419,7 +426,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run_dir", type=Path, nargs="?",
                    help="Папка вылета received/<run>. Если не указана — последний вылет в --received")
     p.add_argument("--received", type=Path, default=ROOT / "pioneer_kit" / "received")
-    p.add_argument("--weights", default="yolo26x.pt",
+    p.add_argument("--weights", default="yolo26n.pt",
                    help="yolo26x.pt / best.pt / папка *_int8_openvino_model")
     p.add_argument("--device", default="auto", help="auto, cpu, 0 (CUDA), mps, intel:npu, intel:gpu")
     p.add_argument("--mode", choices=("auto", "mosaic", "frames"), default="auto")

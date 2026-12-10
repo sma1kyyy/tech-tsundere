@@ -21,6 +21,11 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 
+from pioneer_kit.drone_agent import (
+    MANUAL_HOVER_TIMEOUT_S, MANUAL_TAKEOFF_ALT_MIN_M, MANUAL_TAKEOFF_ALT_MAX_M,
+    clamp, compute_nudge_target, normalize_zones,
+)
+
 SIM_TRASH_OBJECTS = [
     {"id": 1, "class": "bottle", "label": "ПЭТ Бутылка", "fwd": 0.46, "right": -0.38, "color": (235, 175, 45), "size": (0.20, 0.08)},
     {"id": 2, "class": "cup", "label": "Стакан", "fwd": 0.42, "right": 0.44, "color": (240, 242, 248), "size": (0.11, 0.11)},
@@ -58,6 +63,8 @@ class PioneerSimulator:
         self.zones_total = 0
         self.last_error = ""
         self._stop_ev = threading.Event()
+        self.manual_hover_timeout_s = MANUAL_HOVER_TIMEOUT_S
+        self._last_manual_cmd_ts = 0.0
 
         self._target_pos = [0.0, 0.0, 0.03, 0.0]  # fwd, right, z, yaw
         self._floor_tex = None
@@ -100,10 +107,14 @@ class PioneerSimulator:
                     self.vx = self.vy = self.vz = 0.0
                     self.roll_deg = self.pitch_deg = 0.0
                     self.z_m = 0.03
+                idle_expired = (self.mission_stage == "manual_hover" and
+                                time.monotonic() - self._last_manual_cmd_ts >= self.manual_hover_timeout_s)
+            if idle_expired:
+                self.stop_and_land()
             time.sleep(dt)
 
     def set_gimbal(self, angle: float) -> Dict[str, Any]:
-        clamped = max(-80.0, min(30.0, float(angle)))
+        clamped = clamp(angle, -80.0, 30.0)
         with self._lock:
             self.target_gimbal_deg = clamped
         self.log(f"Сервоподвес MAIN -> {clamped:.0f}°")
@@ -121,8 +132,11 @@ class PioneerSimulator:
         return {"ok": True, "sweeping": True}
 
     def takeoff_hover(self, altitude_m: float = 1.25) -> Dict[str, Any]:
-        alt = max(0.85, min(1.95, float(altitude_m)))
+        alt = clamp(altitude_m, MANUAL_TAKEOFF_ALT_MIN_M, MANUAL_TAKEOFF_ALT_MAX_M)
         with self._lock:
+            if self.fly_state != "ON_LAND":
+                return {"ok": False, "error": "Дождитесь посадки перед новым взлётом"}
+            self._last_manual_cmd_ts = time.monotonic()
             self._stop_ev.clear()
             self.fly_state = "IN_SKY"
             self.mission_stage = "manual_hover"
@@ -135,11 +149,17 @@ class PioneerSimulator:
         with self._lock:
             if self.fly_state != "IN_SKY":
                 return {"ok": False, "error": "Сначала выполните взлёт (Дрон на земле)"}
-            nf = max(-0.75, min(0.75, self._target_pos[0] + max(-0.35, min(0.35, float(fwd_m)))))
-            nr = max(-0.75, min(0.75, self._target_pos[1] + max(-0.35, min(0.35, float(right_m)))))
-            nz = max(0.60, min(2.00, self._target_pos[2] + max(-0.30, min(0.30, float(up_m)))))
-            ny = self._target_pos[3] + max(-25.0, min(25.0, float(yaw_deg)))
-            self._target_pos = [nf, nr, nz, ny]
+            if self.mission_stage != "manual_hover" or self._stop_ev.is_set():
+                return {"ok": False, "error": "Сдвиг доступен только в ручном режиме"}
+            target_fwd, target_right, target_z, target_yaw = self._target_pos
+            plan = compute_nudge_target(
+                (target_fwd, -target_right, target_z), (0.0, 0.0, 0.0),
+                self.yaw_deg, target_yaw, fwd_m, right_m, up_m, yaw_deg,
+            )
+            nf, left, nz = plan["target"]
+            nr = -left
+            self._target_pos = [nf, nr, nz, plan["yaw0_deg"]]
+            self._last_manual_cmd_ts = time.monotonic()
         self.log(f"Шаг по носу -> fwd={nf:+.2f}, right={nr:+.2f}, z={nz:.2f} м")
         return {"ok": True, "target": [nf, nr, nz]}
 
@@ -151,7 +171,7 @@ class PioneerSimulator:
                 self.mission_stage = "idle"
                 return
             self.mission_stage = "soft_landing"
-            self._target_pos[2] = min(self.z_m, 0.55)
+            self._target_pos = [self.fwd_m, self.right_m, min(self.z_m, 0.55), self.yaw_deg]
 
         t0 = time.monotonic()
         while time.monotonic() - t0 < 4.5:
@@ -172,37 +192,40 @@ class PioneerSimulator:
         self.log("Мягкая посадка завершена (ON_LAND) ✓")
 
     def stop_and_land(self) -> Dict[str, Any]:
-        self._stop_ev.set()
-        threading.Thread(target=self._soft_land_sim, args=("Команда СТОП",), daemon=True).start()
+        with self._lock:
+            if self.fly_state == "ON_LAND" or self._stop_ev.is_set() or self.mission_stage == "soft_landing":
+                return {"ok": True, "message": self.mission_stage}
+            self._stop_ev.set()
+            # A mission worker owns its entire flight including the landing.
+            if not self.mission_active:
+                self.mission_stage = "soft_landing"
+                threading.Thread(target=self._soft_land_sim, args=("Команда СТОП",), daemon=True).start()
         return {"ok": True, "message": "Soft landing started"}
 
     def start_mission(self, zones: List[Dict[str, Any]], altitude_m: float = 1.35,
                       hover_s: float = 2.0, gimbal_deg: float = -80.0) -> Dict[str, Any]:
-        if self.mission_active:
-            return {"ok": False, "error": "Миссия уже выполняется"}
-        if not zones:
-            return {"ok": False, "error": "Выберите хотя бы одну зону"}
-        clean = []
-        for z in zones:
-            fwd = float(z["fwd"]) if "fwd" in z else float(z.get("y", 0.0))
-            right = float(z["right"]) if "right" in z else float(z.get("x", 0.0))
-            clean.append({"name": str(z.get("name", "Зона")), "fwd": max(-0.6, min(0.6, fwd)), "right": max(-0.6, min(0.6, right))})
-
-        alt = max(0.85, min(2.0, float(altitude_m)))
-        hover = max(0.8, min(5.0, float(hover_s)))
-        self.set_gimbal(gimbal_deg)
+        try:
+            clean = normalize_zones(zones)
+            alt = clamp(altitude_m, 0.85, 2.05)
+            hover = clamp(hover_s, 0.8, 6.0)
+            angle = clamp(gimbal_deg, -80, 30)
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "error": str(exc)}
+        with self._lock:
+            if self.fly_state != "ON_LAND":
+                return {"ok": False, "error": "Дождитесь посадки перед новым облётом"}
+            self._stop_ev.clear()
+            self.mission_active = True
+            self.mission_stage = "takeoff"
+            self.zones_done = 0
+            self.zones_total = len(clean)
+            self.fly_state = "IN_SKY"
+            self._target_pos = [self.fwd_m, self.right_m, alt, self.yaw0_deg]
+            self.target_gimbal_deg = angle
 
         def _worker() -> None:
-            self._stop_ev.clear()
-            with self._lock:
-                self.mission_active = True
-                self.mission_stage = "takeoff"
-                self.zones_done = 0
-                self.zones_total = len(clean)
-                self.fly_state = "IN_SKY"
-                self._target_pos = [0.0, 0.0, alt, self.yaw0_deg]
             self.log(f"Взлёт на {alt:.2f} м, зон в маршруте: {len(clean)}")
-            t_tk = time.monotonic() + 3.0
+            t_tk = time.monotonic() + 10.0
             while time.monotonic() < t_tk and not self._stop_ev.is_set():
                 if abs(self.z_m - alt) < 0.12:
                     break
@@ -216,7 +239,7 @@ class PioneerSimulator:
                     self.current_zone = z["name"]
                     self._target_pos = [z["fwd"], z["right"], alt, self.yaw0_deg]
                 self.log(f"Зона {idx}/{len(clean)} [{z['name']}] -> fwd={z['fwd']:+.2f}, right={z['right']:+.2f} м")
-                t_reach = time.monotonic() + 4.5
+                t_reach = time.monotonic() + 8.0
                 while time.monotonic() < t_reach and not self._stop_ev.is_set():
                     if math.hypot(self.fwd_m - z["fwd"], self.right_m - z["right"]) < 0.08:
                         break
@@ -225,7 +248,8 @@ class PioneerSimulator:
                 while time.monotonic() < t_hov and not self._stop_ev.is_set():
                     time.sleep(0.1)
                 with self._lock:
-                    self.zones_done = idx
+                    if not self._stop_ev.is_set():
+                        self.zones_done = idx
 
             if not self._stop_ev.is_set():
                 with self._lock:
@@ -269,6 +293,9 @@ class PioneerSimulator:
                 "opt_camera_ok": True,
                 "opt_camera_fps": 20.0,
                 "mission_active": self.mission_active,
+                "manual_hover_active": self.mission_stage == "manual_hover",
+                "manual_idle_remaining_s": round(max(0.0, self.manual_hover_timeout_s - (
+                    time.monotonic() - self._last_manual_cmd_ts)), 1) if self.mission_stage == "manual_hover" else None,
                 "mission_stage": self.mission_stage,
                 "current_zone": self.current_zone,
                 "zones_done": self.zones_done,
@@ -337,132 +364,60 @@ class PioneerSimulator:
         self._floor_tex = tex
         return tex
 
-    def render_opt_frame(self) -> Tuple[Any, List[Dict[str, Any]]]:
-        """Рендерит нижнюю фиксированную камеру OPT (1280×800, -90° надир, global shutter)."""
+    def _render_camera(self, name: str, width: int, height: int, fov: float):
+        """Project the metre-calibrated floor texture into a pinhole camera."""
         import cv2
         import numpy as np
 
-        tex = self._ensure_floor_texture()
         st = self.get_status()
-        fwd, right, z = st["nose_position"]
-        eff_z = max(0.32, z)
-        # Поле зрения нижней камеры OV9281 ~84° по горизонтали
-        span_w_m = 2.0 * eff_z * math.tan(math.radians(42.0))
-        span_h_m = span_w_m * (800.0 / 1280.0)
-        ppm = 400.0
-        cx = 600.0 + right * ppm
-        cy = 600.0 - fwd * ppm
-        half_w = span_w_m * ppm / 2.0
-        half_h = span_h_m * ppm / 2.0
-
-        src = np.float32([
-            [cx - half_w, cy - half_h],
-            [cx + half_w, cy - half_h],
-            [cx + half_w, cy + half_h],
-            [cx - half_w, cy + half_h],
+        fwd, right, altitude = st["nose_position"]
+        # The texture occupies 1200 px across the 3 m cage, with forward pointing up.
+        tex_to_room = np.array([
+            [0., -1 / 400., 1.5 - fwd],
+            [1 / 400., 0., -1.5 - right],
+            [0., 0., 1.],
         ])
-        dst = np.float32([[0, 0], [640, 0], [640, 400], [0, 400]])
-        M = cv2.getPerspectiveTransform(src, dst)
-        warped = cv2.warpPerspective(tex, M, (640, 400), borderValue=(25, 25, 28))
-        # Имитация монохромного global-shutter сенсора OV9281
-        gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
-        opt_bgr = cv2.merge([gray, gray, (gray * 0.94).astype(np.uint8)])
-        opt_bgr = cv2.resize(opt_bgr, (1280, 800), interpolation=cv2.INTER_LINEAR)
+        yaw = math.radians(st["yaw_deg"] - st["yaw0_deg"])
+        c, s = math.cos(yaw), math.sin(yaw)
+        room_to_nose = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
+        pitch = math.radians(90 if name == "opt" else 10 - st["gimbal_deg"])
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        camera = np.array([[0., 1., 0.], [-sp, 0., altitude * cp], [cp, 0., altitude * sp]])
+        focal = width / (2 * math.tan(math.radians(fov / 2)))
+        intrinsics = np.array([[focal, 0., width / 2], [0., focal, height / 2], [0., 0., 1.]])
+        matrix = intrinsics @ camera @ room_to_nose @ tex_to_room
+        image = cv2.warpPerspective(self._ensure_floor_texture(), matrix, (width, height),
+                                    borderValue=(26, 24, 24))
+        if cp > 0.001:
+            horizon = min(height, max(0, round(height / 2 - focal * sp / cp)))
+            if horizon > 0:
+                net = image[:horizon]
+                net[:] = (34, 24, 18)
+                for k in range(-height, width + height, 34):
+                    cv2.line(net, (k, 0), (k + horizon, horizon), (70, 95, 125), 1, cv2.LINE_AA)
+                    cv2.line(net, (k, 0), (k - horizon, horizon), (70, 95, 125), 1, cv2.LINE_AA)
+        if name == "opt":
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
-        # Синтетические боксы видимого мусора в OPT-кадре
         dets = []
         for obj in SIM_TRASH_OBJECTS:
-            px = np.array([[[600.0 + obj["right"] * ppm, 600.0 - obj["fwd"] * ppm]]], dtype=np.float32)
-            uv = cv2.perspectiveTransform(px, M)[0, 0] * 2.0
-            u, v = float(uv[0]), float(uv[1])
-            if 40 <= u <= 1240 and 40 <= v <= 760:
-                bw = int(max(36, (obj["size"][0] / span_w_m) * 1280))
-                bh = int(max(36, (obj["size"][1] / span_h_m) * 800))
-                dets.append({
-                    "class": obj["class"],
-                    "conf": 0.89,
-                    "bbox": [max(0, int(u - bw / 2)), max(0, int(v - bh / 2)), min(1279, int(u + bw / 2)), min(799, int(v + bh / 2))],
-                    "camera": "opt",
-                })
-        return opt_bgr, dets
+            pixel = matrix @ [600. + obj["right"] * 400., 600. - obj["fwd"] * 400., 1.]
+            depth = pixel[2]
+            if depth <= 0.:
+                continue
+            x, y = pixel[:2] / depth
+            bw, bh = (focal * size / depth for size in obj["size"])
+            if not (bw / 2 < x < width - bw / 2 and bh / 2 < y < height - bh / 2):
+                continue
+            dets.append({
+                "class": obj["class"], "conf": 0.89 if name == "opt" else 0.93, "camera": name,
+                "bbox": [round(2 * x - bw), round(2 * y - bh), round(2 * x + bw), round(2 * y + bh)],
+            })
+        return cv2.resize(image, (width * 2, height * 2)), dets
+
+    def render_opt_frame(self) -> Tuple[Any, List[Dict[str, Any]]]:
+        return self._render_camera("opt", 640, 400, 84.0)
 
     def render_main_frame(self) -> Tuple[Any, List[Dict[str, Any]]]:
-        """Рендерит основную камеру MAIN (1080×720, цветная OV13B10 на сервоподвесе -80°..+30°)."""
-        import cv2
-        import numpy as np
-
-        tex = self._ensure_floor_texture()
-        st = self.get_status()
-        fwd, right, z = st["nose_position"]
-        gimbal = st["gimbal_deg"]  # -80 = вниз, +10 = горизонт, +30 = вверх
-        # Переводим угол Геоскан (-80..+30) в физический наклон вниз от горизонта:
-        # по документации Геоскан: +10 -> 0° (горизонт), 0 -> 10° вниз, -80 -> 90° вниз!
-        depression_deg = 10.0 - gimbal  # +90° (строго вниз) ... -20° (вверх)
-        W, H = 540, 360
-        img = np.zeros((H, W, 3), dtype=np.uint8)
-
-        fov_v = 48.0
-        # Строка горизонта на кадре
-        horizon_y = int(round(H / 2.0 - (depression_deg / (fov_v / 2.0)) * (H / 2.0)))
-
-        # Верхняя часть (потолок/сетка клетки 3x3x3 м)
-        top_end = max(0, min(H, horizon_y + 18))
-        if top_end > 0:
-            img[:top_end] = (34, 24, 18)
-            # Рисуем ромбовидную защитную сетку клетки впереди!
-            dist_to_wall = max(0.25, 1.50 - fwd)
-            grid_step = max(14, min(70, int(28.0 / dist_to_wall)))
-            net_col = (70, 95, 125) if dist_to_wall > 0.75 else (70, 85, 225)
-            for k in range(-H, W + H, grid_step):
-                cv2.line(img, (k, 0), (k + top_end, top_end), net_col, 1, cv2.LINE_AA)
-                cv2.line(img, (k, top_end), (k + top_end, 0), net_col, 1, cv2.LINE_AA)
-            cv2.putText(img, f"CAGE NET AHEAD: {dist_to_wall:.2f} m", (16, max(24, min(top_end - 12, 46))),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (140, 210, 255), 1, cv2.LINE_AA)
-
-        # Проекция пола клетки в нижнюю часть кадра
-        dets = []
-        floor_y0 = max(0, horizon_y + 4)
-        if floor_y0 < H - 15 and depression_deg > -15.0:
-            eff_z = max(0.28, z)
-            dep_rad = math.radians(max(12.0, min(89.0, depression_deg)))
-            half_v = math.radians(fov_v / 2.0)
-            half_h = math.radians(35.0)
-            near_ang = min(math.radians(89.2), dep_rad + half_v)
-            far_ang = max(math.radians(8.0), dep_rad - half_v)
-            d_near = eff_z / math.tan(near_ang)
-            d_far = min(3.2, eff_z / math.tan(far_ang))
-            w_near = max(0.25, math.hypot(eff_z, d_near) * math.tan(half_h))
-            w_far = max(0.35, math.hypot(eff_z, d_far) * math.tan(half_h))
-
-            ppm = 400.0
-            def m2px_f(f_m: float, r_m: float) -> List[float]:
-                return [600.0 + r_m * ppm, 600.0 - f_m * ppm]
-
-            src = np.float32([
-                m2px_f(fwd + d_far, right - w_far),
-                m2px_f(fwd + d_far, right + w_far),
-                m2px_f(fwd + d_near, right + w_near),
-                m2px_f(fwd + d_near, right - w_near),
-            ])
-            dst = np.float32([[0, floor_y0], [W, floor_y0], [W, H], [0, H]])
-            M = cv2.getPerspectiveTransform(src, dst)
-            warped_floor = cv2.warpPerspective(tex, M, (W, H), borderValue=(26, 24, 24))
-            img[floor_y0:] = warped_floor[floor_y0:]
-
-            for obj in SIM_TRASH_OBJECTS:
-                pt = np.array([[m2px_f(obj["fwd"], obj["right"])]], dtype=np.float32)
-                uv = cv2.perspectiveTransform(pt, M)[0, 0] * 2.0
-                u, v = float(uv[0]), float(uv[1])
-                if 30 <= u <= 1050 and floor_y0 * 2 + 10 <= v <= 700:
-                    slant = max(0.4, math.hypot(eff_z, obj["fwd"] - fwd, obj["right"] - right))
-                    bw = int(max(38, min(220, (obj["size"][0] / slant) * 520)))
-                    bh = int(max(34, min(200, (obj["size"][1] / slant) * 520)))
-                    dets.append({
-                        "class": obj["class"],
-                        "conf": 0.93,
-                        "bbox": [max(0, int(u - bw / 2)), max(0, int(v - bh / 2)), min(1079, int(u + bw / 2)), min(719, int(v + bh / 2))],
-                        "camera": "main",
-                    })
-
-        out = cv2.resize(img, (1080, 720), interpolation=cv2.INTER_LINEAR)
-        return out, dets
+        return self._render_camera("main", 540, 360, 70.0)

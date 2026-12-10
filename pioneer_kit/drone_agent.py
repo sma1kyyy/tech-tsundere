@@ -228,6 +228,7 @@ class DroneAgent:
         self.camera_fps = 0.0
         self._latest_main_jpeg: Optional[bytes] = None
         self._latest_jpeg: Optional[bytes] = None
+        self._main_frame_time: Optional[float] = None
         self._main_frame_seq = 0
         self._frame_lock = threading.Lock()
         self._main_frame_cond = threading.Condition(self._frame_lock)
@@ -237,6 +238,7 @@ class DroneAgent:
         self.opt_camera_ok = False
         self.opt_camera_fps = 0.0
         self._latest_opt_jpeg: Optional[bytes] = None
+        self._opt_frame_time: Optional[float] = None
         self._opt_frame_seq = 0
         self._opt_frame_lock = threading.Lock()
         self._opt_frame_cond = threading.Condition(self._opt_frame_lock)
@@ -269,6 +271,7 @@ class DroneAgent:
 
         self.home: Optional[Tuple[float, float, float]] = None
         self.yaw0 = 0.0
+        self._manual_yaw_target: Optional[float] = None
         self._tele_lock = threading.Lock()
         self.telemetry: Dict[str, Any] = {
             "fly_state": "UNKNOWN",
@@ -427,6 +430,7 @@ class DroneAgent:
                     with self._main_frame_cond:
                         self._latest_main_jpeg = data
                         self._latest_jpeg = data
+                        self._main_frame_time = time.monotonic()
                         self._main_frame_seq += 1
                         self._main_frame_cond.notify_all()
                 frames += 1
@@ -504,6 +508,7 @@ class DroneAgent:
                     data = jpg.tobytes()
                     with self._opt_frame_cond:
                         self._latest_opt_jpeg = data
+                        self._opt_frame_time = time.monotonic()
                         self._opt_frame_seq += 1
                         self._opt_frame_cond.notify_all()
                 frames += 1
@@ -737,10 +742,14 @@ class DroneAgent:
 
     def get_main_snapshot(self) -> Optional[bytes]:
         with self._frame_lock:
+            if self._main_frame_time is not None and time.monotonic() - self._main_frame_time > 1.0:
+                return None
             return self._latest_main_jpeg
 
     def get_opt_snapshot(self) -> Optional[bytes]:
         with self._opt_frame_lock:
+            if self._opt_frame_time is not None and time.monotonic() - self._opt_frame_time > 1.0:
+                return None
             return self._latest_opt_jpeg
 
     def wait_next_frame(self, stream: str, last_seq: int, timeout: float = 0.25) -> Tuple[Optional[bytes], int]:
@@ -811,6 +820,7 @@ class DroneAgent:
             "last_run_id": self.last_run_id,
             "soft_land": True,
             "servo_int_fix": True,
+            "flight_revision": 2,
             "agent_version": AGENT_VERSION,
             "logs": list(self.logs),
         }
@@ -841,6 +851,8 @@ class DroneAgent:
                 # Шаг 1–2: плавное снижение до 0.55 м, если навигация исправна и нет удара/повторного СТОП
                 nav = enum_name(self.drone.get_nav_status_lps())
                 pos = finite_tuple(self.drone.get_local_position_lps(), 3)
+                current_yaw = self.drone.get_local_yaw_lps()
+                landing_yaw = current_yaw if current_yaw is not None and math.isfinite(current_yaw) else self.yaw0
                 ground_z = self.home[2] if self.home is not None else 0.03
                 if (
                     nav == "OK"
@@ -857,7 +869,7 @@ class DroneAgent:
                     )
                     if height_m > SOFT_LAND_STAGE_Z_M + 0.15:
                         # Сначала гасим инерцию по XY на текущей высоте (0.65 с)
-                        self.drone.go_to_local_point(cur_x, cur_y, cur_z, yaw=self.yaw0, time=1)
+                        self.drone.go_to_local_point(cur_x, cur_y, cur_z, yaw=landing_yaw, time=1)
                         t_brake = time.monotonic() + 0.65
                         while time.monotonic() < t_brake and not self._force_immediate_land.is_set():
                             if enum_name(self.drone.get_fly_state()) != "IN_SKY":
@@ -872,7 +884,7 @@ class DroneAgent:
                         self.log(
                             f"Ступень 1: плавное снижение с {height_m:.2f} м до {SOFT_LAND_STAGE_Z_M:.2f} м ({desc_s} с)..."
                         )
-                        self.drone.go_to_local_point(pos2[0], pos2[1], target_z, yaw=self.yaw0, time=int(desc_s))
+                        self.drone.go_to_local_point(pos2[0], pos2[1], target_z, yaw=landing_yaw, time=int(desc_s))
 
                         t_end = time.monotonic() + desc_s + 2.0
                         while time.monotonic() < t_end and not self._force_immediate_land.is_set():
@@ -914,6 +926,10 @@ class DroneAgent:
                     self.log("Ожидание ON_LAND истекло (команда LAND уже активна).")
                     return "LAND sent"
                 return f"Final state: {enum_name(self.drone.get_fly_state())}"
+            except Exception as exc:
+                self.log(f"Ошибка при снижении ({exc}), вызываю штатную посадку.")
+                self._send_nowait(self.drone.land)
+                return "LAND sent after descent error"
             finally:
                 self._landing_active = False
                 self._force_immediate_land.clear()
@@ -976,6 +992,7 @@ class DroneAgent:
             self._manual_nudge_event.clear()
             self.last_error = ""
             self.home = None
+            self._manual_yaw_target = None
             self.manual_hover_active = True
             self.mission_stage = "manual_takeoff"
             self.current_zone = "Ручной взлёт"
@@ -1005,9 +1022,11 @@ class DroneAgent:
             self.set_led(0.0, 0.8, 1.0)
             self.log(f"Ручной взлёт на {altitude_m:.2f} м (АКБ {bv:.2f} V)...")
 
+            self._check_safe(airborne=False)
             if not self.drone.arm(timeout=5, retries=1):
                 raise RuntimeError("ARM отклонён (проверьте SwB / Copter_flyWithoutRc)")
-            time.sleep(0.4)
+            if self.stop_event.wait(0.4) or self.emergency.is_set():
+                raise InterruptedError("Взлёт отменён после ARM")
             took_off = True
             if not self._send_nowait(self.drone.takeoff):
                 raise RuntimeError("TAKEOFF отклонён")
@@ -1068,10 +1087,9 @@ class DroneAgent:
             self.log(f"Ошибка ручного режима: {self.last_error}")
         finally:
             try:
-                st = enum_name(self.drone.get_fly_state())
-                if took_off or st == "IN_SKY":
+                if took_off:
                     self._soft_land(reason=land_reason)
-                elif st == "ARMED":
+                elif enum_name(self.drone.get_fly_state()) == "ARMED":
                     self.drone.disarm()
             finally:
                 self.set_led(0.0, 1.0, 0.0)
@@ -1132,8 +1150,10 @@ class DroneAgent:
         """
         POST /flight/nudge {"fwd_m": 0.0, "right_m": 0.0, "up_m": 0.0, "yaw_deg": 0.0}:
         Выполняет безопасный микро-сдвиг относительно текущего положения и текущего курса (get_local_yaw_lps)
-        внутри клетки [-0.70, 0.70] м XY и [0.65, 2.00] м Z, обновляет yaw0 и сбрасывает watchdog.
+        внутри клетки [-0.70, 0.70] м XY и [0.65, 2.00] м Z, обновляет целевой курс и сбрасывает watchdog.
         """
+        if self.stop_event.is_set() or self.emergency.is_set():
+            raise RuntimeError("Останов полёта — ручной сдвиг отклонён.")
         if self.mission_active:
             raise RuntimeError("Ручной сдвиг недоступен во время автономной миссии по зонам.")
         if self._landing_active:
@@ -1162,32 +1182,33 @@ class DroneAgent:
                 )
                 self.home = (cur_pos[0], cur_pos[1], ground_z)
                 self.yaw0 = cur_yaw
+                self._manual_yaw_target = cur_yaw
 
             plan = compute_nudge_target(
                 cur_pos=(cur_pos[0], cur_pos[1], cur_pos[2]),
                 home=self.home,
                 cur_yaw_deg=cur_yaw,
-                yaw0_deg=self.yaw0,
+                yaw0_deg=self.yaw0 if self._manual_yaw_target is None else self._manual_yaw_target,
                 fwd_m=fwd_m,
                 right_m=right_m,
                 up_m=up_m,
                 yaw_deg=yaw_deg,
             )
             tx, ty, tz = plan["target"]
-            self.yaw0 = plan["yaw0_deg"]
             self._last_manual_cmd_ts = time.monotonic()
             self._manual_nudge_event.set()
 
-            res = self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=2)
+            res = self.drone.go_to_local_point(tx, ty, tz, yaw=plan["yaw0_deg"], time=2)
             if res is False:
                 raise RuntimeError("Автопилот отклонил команду go_to_local_point")
 
+            self._manual_yaw_target = plan["yaw0_deg"]
             step = plan["step"]
             rel_t = plan["rel_target"]
             self.log(
                 f"Сдвиг: fwd={step['fwd_m']:+.2f}, right={step['right_m']:+.2f}, "
                 f"up={step['up_m']:+.2f}, yaw={step['yaw_deg']:+.1f}° -> "
-                f"rel=({rel_t[0]:+.2f}, {rel_t[1]:+.2f}, {rel_t[2]:.2f}), yaw0={self.yaw0:.1f}°"
+                f"rel=({rel_t[0]:+.2f}, {rel_t[1]:+.2f}, {rel_t[2]:.2f}), курс={self._manual_yaw_target:.1f}°"
             )
 
         if not self.manual_hover_active and not self.mission_active:
@@ -1197,7 +1218,8 @@ class DroneAgent:
             "target": [round(tx, 3), round(ty, 3), round(tz, 3)],
             "rel_target": [round(v, 3) for v in rel_t],
             "nose_target": [*sdk_offset_to_nose(rel_t[0], rel_t[1], self.yaw0), round(rel_t[2], 3)],
-            "yaw0_deg": round(self.yaw0, 1),
+            "yaw0_deg": round(plan["yaw0_deg"], 1),  # legacy nudge response: commanded heading
+            "yaw_target_deg": round(plan["yaw0_deg"], 1),
             "step": {
                 "fwd_m": round(step["fwd_m"], 3),
                 "right_m": round(step["right_m"], 3),
@@ -1216,6 +1238,8 @@ class DroneAgent:
         with self.mission_lock:
             if self.mission_active or self.manual_hover_active or self._landing_active:
                 raise RuntimeError("Полёт уже выполняется! Сначала нажмите СТОП и дождитесь посадки.")
+            if enum_name(self.drone.get_fly_state()) != "ON_LAND":
+                raise RuntimeError("Начните облёт после посадки (ON_LAND).")
             clean_zones = normalize_zones(zones, max_offset_m=ZONE_MAX_OFFSET_M)
             alt = clamp(altitude_m, 0.85, 2.05)
             hover = clamp(hover_s, 0.8, 6.0)
@@ -1280,7 +1304,7 @@ class DroneAgent:
             batt = self.drone.get_battery_status()
             if nav_sys not in ("OPT", "LPS"):
                 raise RuntimeError(f"Неверная навигация: {nav_sys} (нужна OPT или LPS)")
-            if not batt or batt[0] < MIN_TAKEOFF_BATTERY_V:
+            if not batt or batt[0] is None or not math.isfinite(batt[0]) or batt[0] < MIN_TAKEOFF_BATTERY_V:
                 raise RuntimeError(
                     f"Низкий заряд АКБ: {batt[0] if batt else 'нет данных'} V (< {MIN_TAKEOFF_BATTERY_V} V)"
                 )
@@ -1298,9 +1322,11 @@ class DroneAgent:
             self.mission_stage = "takeoff"
             self.set_led(0.0, 0.8, 1.0)
             self.log(f"Взлёт на {altitude_m:.2f} м (АКБ {batt[0]:.2f} V, зон: {len(zones)})...")
+            self._check_safe(airborne=False)
             if not self.drone.arm(timeout=5, retries=1):
                 raise RuntimeError("ARM отклонён (проверьте SwB / Copter_flyWithoutRc)")
-            time.sleep(0.4)
+            if self.stop_event.wait(0.4) or self.emergency.is_set():
+                raise InterruptedError("Взлёт отменён после ARM")
             took_off = True
             if not self._send_nowait(self.drone.takeoff):
                 raise RuntimeError("TAKEOFF отклонён")
@@ -1341,7 +1367,8 @@ class DroneAgent:
                     f"Зона {idx}/{len(zones)} [{zname}] нос=({fwd:+.2f}, {right:+.2f}) -> "
                     f"SDK=({dx:+.2f}, {dy:+.2f}, {altitude_m:.2f}) [{travel_s}s]"
                 )
-                self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(travel_s))
+                if self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(travel_s)) is False:
+                    raise RuntimeError(f"Автопилот отклонил точку {zname}")
 
                 t_start = time.monotonic()
                 t_deadline = t_start + travel_s + 3.5
@@ -1350,6 +1377,9 @@ class DroneAgent:
                     if time.monotonic() >= t_start + max(1.0, travel_s * 0.7) and math.dist(p, (tx, ty, tz)) <= 0.18:
                         break
                     time.sleep(0.10)
+
+                else:
+                    raise TimeoutError(f"Зона {zname} не достигнута")
 
                 # Зависание и синхронная съёмка с двух камер (MAIN + OPT)
                 self.set_led(0.0, 1.0, 0.3)
@@ -1368,38 +1398,33 @@ class DroneAgent:
                 if main_jpg:
                     fname = f"frame_{idx:03d}.jpg"
                     (run_dir / fname).write_bytes(main_jpg)
-                    p_now = self._check_safe(airborne=True)
-                    frames_meta.append({
-                        "file": fname,
-                        "opt_file": opt_fname,
-                        "bytes": len(main_jpg),
-                        "opt_bytes": len(opt_jpg) if opt_jpg else 0,
-                        "sha256": hashlib.sha256(main_jpg).hexdigest(),
-                        "zone": zname,
-                        "nose_target_m": [round(fwd, 3), round(right, 3), round(altitude_m, 3)],
-                        "target_room_m": [round(dx, 3), round(dy, 3), round(altitude_m, 3)],
-                        "position_m": [round(v, 3) for v in p_now],
-                        "yaw0_deg": round(self.yaw0, 1),
-                        "time": time.time(),
-                    })
-                    extra_opt = f" + {opt_fname}" if opt_fname else ""
-                    self.log(f"Снимок {fname}{extra_opt} в зоне [{zname}] сохранён")
-                elif opt_fname and opt_jpg:
-                    p_now = self._check_safe(airborne=True)
-                    frames_meta.append({
-                        "file": opt_fname,
-                        "opt_file": opt_fname,
-                        "bytes": len(opt_jpg),
-                        "opt_bytes": len(opt_jpg),
-                        "sha256": hashlib.sha256(opt_jpg).hexdigest(),
-                        "zone": zname,
-                        "nose_target_m": [round(fwd, 3), round(right, 3), round(altitude_m, 3)],
-                        "target_room_m": [round(dx, 3), round(dy, 3), round(altitude_m, 3)],
-                        "position_m": [round(v, 3) for v in p_now],
-                        "yaw0_deg": round(self.yaw0, 1),
-                        "time": time.time(),
-                    })
-                    self.log(f"Снимок OPT {opt_fname} в зоне [{zname}] сохранён (MAIN недоступна)")
+                elif opt_fname:
+                    fname = opt_fname
+                else:
+                    raise RuntimeError(f"В зоне {zname} нет кадра ни с одной камеры")
+
+                jpg = main_jpg or opt_jpg
+                p_now = self._check_safe(airborne=True)
+                pos_fwd, pos_right = sdk_offset_to_nose(
+                    p_now[0] - self.home[0], p_now[1] - self.home[1], self.yaw0
+                )
+                yaw_now = self.drone.get_local_yaw_lps()
+                relative_yaw = float(yaw_now) - self.yaw0 if yaw_now is not None and math.isfinite(yaw_now) else None
+                frames_meta.append({
+                    "file": fname, "opt_file": opt_fname, "camera": "main" if main_jpg else "opt",
+                    "bytes": len(jpg), "opt_bytes": len(opt_jpg) if opt_jpg else 0,
+                    "sha256": hashlib.sha256(jpg).hexdigest(),
+                    "zone": zname,
+                    "nose_target_m": [round(fwd, 3), round(right, 3), round(altitude_m, 3)],
+                    "target_room_m": [round(right, 3), round(fwd, 3), round(altitude_m, 3)],
+                    "position_room_m": [pos_right, pos_fwd, round(p_now[2] - self.home[2], 3)],
+                    "position_m": [round(v, 3) for v in p_now],
+                    "yaw0_deg": round(self.yaw0, 1),
+                    "yaw_relative_deg": round(relative_yaw, 1) if relative_yaw is not None else None,
+                    "gimbal_deg": self.gimbal_deg if main_jpg else -90.0,
+                    "time": time.time(),
+                })
+                self.log(f"Съёмка в зоне [{zname}] завершена: {fname}")
                 self.zones_done = idx
 
             # Плавный возврат в центр (0, 0) перед мягкой посадкой
@@ -1430,14 +1455,15 @@ class DroneAgent:
             self.log(f"Ошибка миссии: {self.last_error}")
         finally:
             try:
-                (run_dir / "run.json").write_text(
+                temp_manifest = run_dir / ".run.json.tmp"
+                temp_manifest.write_text(
                     json.dumps(
                         {
                             "mode": "survey",
                             "agent_version": AGENT_VERSION,
                             "stage": self.mission_stage,
                             "finished": True,
-                            "capture_complete": bool(frames_meta),
+                            "capture_complete": self.mission_stage == "complete" and len(frames_meta) == len(zones),
                             "latest": self.get_status(),
                             "frames": frames_meta,
                         },
@@ -1446,13 +1472,13 @@ class DroneAgent:
                     ),
                     encoding="utf-8",
                 )
-            except Exception:
-                pass
+                temp_manifest.replace(run_dir / "run.json")
+            except Exception as exc:
+                self.log(f"Ошибка сохранения run.json: {exc}")
             try:
-                st = enum_name(self.drone.get_fly_state())
-                if took_off or st == "IN_SKY":
+                if took_off:
                     self._soft_land(reason=self.mission_stage or "Завершение миссии")
-                elif st == "ARMED":
+                elif enum_name(self.drone.get_fly_state()) == "ARMED":
                     self.drone.disarm()
             finally:
                 self.set_led(0.0, 1.0, 0.0)
@@ -1462,6 +1488,10 @@ class DroneAgent:
                     self.mission_stage = "idle"
 
     def close(self) -> None:
+        self.stop_event.set()
+        for worker in (self.mission_thread, self._manual_thread):
+            if worker and worker.is_alive() and worker is not threading.current_thread():
+                worker.join()
         self._running = False
         with self._main_frame_cond:
             self._main_frame_cond.notify_all()

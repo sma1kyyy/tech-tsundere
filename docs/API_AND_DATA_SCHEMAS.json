@@ -172,8 +172,15 @@
       "auto_pin": true
     },
     "POST /api/vision/pin": {"camera": "auto | main | opt"},
-    "GET /api/vision/export.geojson": "GeoJSON FeatureCollection of deduplicated pinned waste items",
-    "GET /api/vision/export.csv": "CSV table of deduplicated pinned waste items",
+    "GET /map": "Interactive offline survey map. Optional run selects an archive. Default is the active live or simulator session.",
+    "GET /api/map/export.html": "Standalone HTML survey with inline findings and local JPEGs. Optional run and geographical reference.",
+    "GET /api/map/export.csv": "UTF-8 CSV with local x_m and y_m, source and observation counts. Optional run.",
+    "GET /api/map/export.geojson": {
+      "query": {"run": "optional archive name", "lat": "origin latitude in degrees", "lon": "origin longitude in degrees", "heading": "clockwise azimuth of the local +Y axis from true north, in degrees"},
+      "response": "WGS84 FeatureCollection in longitude, latitude order. Unknown positions have null geometry. Invalid or missing origin or heading returns HTTP 400."
+    },
+    "GET /api/vision/export.geojson": "Alias for /api/map/export.geojson with the same required geographical reference",
+    "GET /api/vision/export.csv": "Alias for /api/map/export.csv",
     "POST /api/stitch": {"run": "<run_id>"},
     "POST /api/detect": {"run": "<run_id>", "weights": "yolo26x.pt", "device": "auto", "mode": "auto"},
     "POST /api/calibration/gsd": {"altitude_m": 1.5, "gimbal_deg": -80.0},
@@ -201,6 +208,7 @@
     "detections_json": {
       "path": "pioneer_kit/received/<run_id>/detections.json",
       "fields": ["run", "mode", "model", "device", "inference_ms_total", "altitude_m", "camera", "items", "geojson"],
+      "geojson_note": "New unreferenced reports place local x_m and y_m in properties and use null geometry. For older reports, use items for local coordinates. Georeference the survey for web GIS via /map.",
       "item": {
         "id": 1,
         "class_name": "bottle",

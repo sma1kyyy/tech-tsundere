@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
 import json
 import math
 import mimetypes
@@ -27,13 +26,14 @@ import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ground_station.gui.access import authorize
 from ground_station.gui.live_bridge import (  # noqa: E402
     DroneBridge,
     connect_wifi_network,
@@ -43,6 +43,7 @@ from ground_station.gui.live_bridge import (  # noqa: E402
 )
 from ground_station.gui.ui_template import HTML_PAGE  # noqa: E402
 from ground_station.mapping.mapper import CameraModel  # noqa: E402
+from ground_station.mapping.survey_map import serve_survey_map  # noqa: E402
 
 DEFAULT_RECEIVED = ROOT / "pioneer_kit" / "received"
 
@@ -108,7 +109,7 @@ def list_runs(received_dir: Path) -> List[Dict[str, Any]]:
         return []
     runs: List[Dict[str, Any]] = []
     for p in sorted(received_dir.iterdir(), reverse=True):
-        if not p.is_dir() or p.name == "live_session":
+        if not p.is_dir() or p.name in ("live_session", "live_simulator"):
             continue
         has_artifacts = (
             (p / "run.json").is_file()
@@ -187,64 +188,6 @@ def load_run_payload(received_dir: Path, run_name: str) -> Optional[Dict[str, An
 
 
 # --------------------------------------------------------------------------- Export, Stitching & GSD Optics
-def build_live_geojson(items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    features = []
-    for it in items:
-        fwd = float(it.get("fwd_m", it.get("y_m", 0.0)) or 0.0)
-        right = float(it.get("right_m", it.get("x_m", 0.0)) or 0.0)
-        x_m = float(it.get("x_m", right) or 0.0)
-        y_m = float(it.get("y_m", fwd) or 0.0)
-        features.append({
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [round(x_m, 3), round(y_m, 3)]},
-            "properties": {
-                "id": it.get("id"),
-                "class_name": it.get("class") or it.get("class_name") or "waste",
-                "confidence": round(float(it.get("conf") or it.get("confidence") or 0.0), 3),
-                "fwd_m": round(fwd, 3),
-                "right_m": round(right, 3),
-                "camera": it.get("camera") or it.get("source") or "main",
-                "observations": int(it.get("observations") or 1),
-                "crop_url": it.get("crop_url") or it.get("crop_icon") or "",
-                "time": it.get("time") or "",
-            },
-        })
-    return {
-        "type": "FeatureCollection",
-        "name": "tsundere_waste_map_live_session",
-        "crs_note": "local nose-aligned cage frame, meters (x=right_m, y=fwd_m)",
-        "features": features,
-    }
-
-
-def build_live_csv(items: Sequence[Dict[str, Any]]) -> str:
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["id", "class_name", "confidence", "x_m", "y_m", "fwd_m", "right_m", "camera", "observations", "time"])
-    for it in items:
-        fwd = float(it.get("fwd_m", it.get("y_m", 0.0)) or 0.0)
-        right = float(it.get("right_m", it.get("x_m", 0.0)) or 0.0)
-        x_m = float(it.get("x_m", right) or 0.0)
-        y_m = float(it.get("y_m", fwd) or 0.0)
-        cls_name = str(it.get("class") or it.get("class_name") or "waste")
-        conf = float(it.get("conf") or it.get("confidence") or 0.0)
-        cam = str(it.get("camera") or it.get("source") or "main")
-        obs = int(it.get("observations") or 1)
-        writer.writerow([
-            it.get("id", ""),
-            cls_name,
-            f"{conf:.3f}",
-            f"{x_m:.3f}",
-            f"{y_m:.3f}",
-            f"{fwd:.3f}",
-            f"{right:.3f}",
-            cam,
-            obs,
-            it.get("time") or "",
-        ])
-    return buf.getvalue()
-
-
 def _compute_single_camera_gsd(
     width: int,
     height: int,
@@ -394,17 +337,21 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
     received_root = received_dir.resolve()
 
     class Handler(BaseHTTPRequestHandler):
-        def _send_cors(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Relay-Token")
+        def _permitted(self, path: str) -> bool:
+            refusal = authorize(self, path)
+            if refusal is None:
+                return True
+            status, error = refusal
+            self._send_json({"ok": False, "error": error}, status)
+            return False
 
         def _send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Basic realm="Geoscan station", charset="UTF-8"')
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self._send_cors()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -414,13 +361,14 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "no-store")
-            self._send_cors()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
         def _read_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 8 * 1024 * 1024:
+                raise ValueError("Размер тела запроса должен быть до 8 МиБ")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             data = json.loads(raw or b"{}")
             return data if isinstance(data, dict) else {}
@@ -431,7 +379,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             self.send_header("Age", "0")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
             self.send_header("Pragma", "no-cache")
-            self._send_cors()
             self.send_header("Connection", "close")
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
@@ -462,12 +409,19 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self._send_cors()
             self.end_headers()
 
         def do_GET(self) -> None:
             path = unquote(urlparse(self.path).path)
+            if not self._permitted(path):
+                return
 
+            if serve_survey_map(self, received_root, bridge, load_run_payload):
+                return
+
+            if path == "/healthz":
+                self._send_json({"ok": True})
+                return
             if path in ("/", "/index.html"):
                 raw = HTML_PAGE.encode("utf-8")
                 self.send_response(200)
@@ -530,20 +484,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self._serve_mjpeg("opt")
                 return
 
-            if path == "/api/vision/export.geojson":
-                with bridge._map_lock:
-                    items = list(bridge.live_map_items)
-                raw = json.dumps(build_live_geojson(items), ensure_ascii=False, indent=2).encode("utf-8")
-                self._send_download(raw, "application/geo+json; charset=utf-8", "tsundere_live_map.geojson")
-                return
-
-            if path == "/api/vision/export.csv":
-                with bridge._map_lock:
-                    items = list(bridge.live_map_items)
-                raw = build_live_csv(items).encode("utf-8")
-                self._send_download(raw, "text/csv; charset=utf-8", "tsundere_live_map.csv")
-                return
-
             if path == "/api/runs":
                 self._send_json({"received_dir": str(received_root), "runs": list_runs(received_root)})
                 return
@@ -564,7 +504,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 raw = target.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
-                self._send_cors()
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -574,6 +513,8 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def do_POST(self) -> None:
             path = unquote(urlparse(self.path).path)
+            if not self._permitted(path):
+                return
             try:
                 body = self._read_body()
             except Exception as exc:
@@ -660,10 +601,13 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 elif path == "/api/detect":
                     run_name = str(body.get("run", "")).strip()
                     run_dir = (received_root / run_name).resolve()
-                    if not run_name or not run_dir.is_dir() or run_dir.parent != received_root:
+                    if not run_name or run_name in ("live_session", "live_simulator") or not run_dir.is_dir() or run_dir.parent != received_root:
                         self._send_json({"ok": False, "error": "Invalid run"}, 400)
                         return
-                    raw_weights = str(body.get("weights") or bridge.yolo_weights or "yolo26x.pt").strip()
+                    raw_weights = str(body.get("weights") or bridge.yolo_weights or "").strip()
+                    if raw_weights not in bridge.available_models():
+                        self._send_json({"ok": False, "error": "Выберите установленную локальную модель YOLO"}, 400)
+                        return
                     raw_device = str(body.get("device") or "auto").strip()
                     norm_device = "cpu" if raw_device == "openvino:cpu" else raw_device
                     if norm_device.startswith("intel:") and raw_weights.endswith(".pt"):

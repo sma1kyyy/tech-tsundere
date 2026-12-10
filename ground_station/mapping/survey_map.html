@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Карта находок · Геоскан</title>
+<style>
+:root{color-scheme:light;--ink:#172e29;--muted:#4e6760;--edge:#c9d6cb;--leaf:#255e48;--paper:#f8faf4;--accent:#af482d}
+*{box-sizing:border-box}body{margin:0;background:#eaf0e5;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{width:min(1240px,100%);margin:auto;padding:28px clamp(14px,4vw,48px)}
+a{color:var(--leaf)}button,.link,select,input{font:inherit;border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--ink);padding:7px 12px}
+button,.link,select{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover,.link:hover{border-color:var(--leaf)}
+.primary{background:var(--leaf);border-color:var(--leaf);color:white}.link{text-decoration:none;display:inline-flex;align-items:center}
+h1{font-size:clamp(29px,4.7vw,54px);line-height:1.04;letter-spacing:-.055em;margin:10px 0}
+h2{font-size:18px;margin:0}p{margin:0;color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.heading{justify-content:space-between;margin:16px 0 24px}
+.box{background:var(--paper);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.layout{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(240px,1fr);gap:14px}.pad{padding:16px}.tools{justify-content:space-between;border-bottom:1px solid var(--edge)}
+#plot{display:block;width:100%;height:clamp(310px,50vh,600px);touch-action:none;cursor:grab;background:#e9efe1}
+#plot:active{cursor:grabbing}.mark{cursor:pointer}.mark:focus{outline:none}.mark:focus circle{stroke:black;stroke-width:3}
+#photo{display:block;width:100%;max-height:58vh;object-fit:contain;background:#172e29}
+#cards{display:grid;gap:5px;max-height:310px;overflow:auto;margin:12px 0}
+.item{text-align:left;display:flex;justify-content:space-between;align-items:center;gap:10px}.item span{color:var(--muted)}
+.item[aria-pressed=true]{border-color:var(--leaf);background:#dce8d9}
+#detail{border-top:1px solid var(--edge);padding-top:12px}#detail p{margin:4px 0}#detail img{max-width:100%;width:115px;height:80px;object-fit:contain;background:#e9efe1;border-radius:6px}
+.export{margin-top:14px}.export h2{margin-bottom:8px}.export p{margin:8px 0}details{margin-top:12px}summary{cursor:pointer;font-weight:600}
+form{display:flex;align-items:end;gap:10px;flex-wrap:wrap;padding-top:8px}label{font-size:13px;font-weight:600}label input{display:block;width:155px}
+#caption{font-size:13px}#legend{color:var(--muted);padding:8px 16px;font-size:13px}.select-wrap{justify-content:space-between}
+[hidden]{display:none!important}@media(max-width:740px){main{padding-top:14px}.layout{grid-template-columns:1fr}.heading{margin-bottom:14px}#cards{max-height:190px}button,.link{min-height:40px}}
+</style></head>
+<body><main>
+<a id="back" href="/">← Станция управления</a>
+<header class="row heading"><div><h1>Карта находок</h1><p id="caption"></p></div><div class="row">
+<a id="refresh" class="link">Обновить снимок</a><a class="link primary" id="save">Скачать HTML-карту</a></div></header>
+<div class="layout"><section class="box">
+<div class="row pad tools"><h2 id="viewTitle">План площадки</h2><div class="row">
+<button id="layer" hidden>Ортофотоплан</button>
+<button id="minus" aria-label="Уменьшить масштаб">−</button><button id="plus" aria-label="Увеличить масштаб">+</button>
+<button id="fit">Вся карта</button></div></div>
+<svg id="plot" role="group" aria-label="Карта находок в метрах" viewBox="0 0 600 400"></svg>
+<img id="photo" hidden alt="Сохранённый снимок площадки"><div id="legend">Площадка 3 × 3 м · Начало координат в точке старта</div>
+</section>
+<section class="box pad"><div class="row select-wrap"><h2 id="count">Находки</h2><select id="filter" aria-label="Фильтр по классу"><option value="">Все классы</option></select></div>
+<div id="cards"></div><div id="detail" aria-live="polite"></div></section></div>
+<section class="box pad export"><h2>Экспорт находок</h2>
+<p>CSV содержит координаты X и Y в метрах от точки старта. Для GeoJSON укажите положение точки старта и ориентацию площадки.</p>
+<div class="row"><button id="csv">Скачать CSV</button><button id="geojson" hidden>Скачать GeoJSON · WGS84</button></div>
+<details id="settings"><summary>Географическая привязка</summary><p>Введите GPS-координаты старта и азимут оси +Y по часовой стрелке от истинного севера. При съёмке в осях дрона +Y совпадает с направлением носа при взлёте.</p>
+<form action="/map"><input name="run" type="hidden" id="run">
+<label>Широта, °<input type="number" step="any" min="-90" max="90" name="lat" required></label>
+<label>Долгота, °<input type="number" step="any" min="-180" max="180" name="lon" required></label>
+<label>Азимут +Y, °<input type="number" step="any" min="0" max="360" name="heading" required></label>
+<button class="primary">Применить привязку</button></form></details><p id="anchorNote"></p>
+</section></main>
+<script type="application/json" id="survey">__SURVEY_DATA__</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('survey').textContent);
+const by=id=>document.getElementById(id);
+const svg=by('plot'),rows=data.rows,classes=[...new Set(rows.map(r=>r.class_name))].sort();
+const located=r=>Number.isFinite(r.x_m)&&Number.isFinite(r.y_m);
+const num=v=>v.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const signed=v=>(v>0?'+':'')+num(v);
+const percent=r=>r.confidence==null?'—':Math.round(r.confidence*100)+'%';
+const source=r=>({simulator:'Метки симулятора',simulator_yolo:'YOLO в симуляторе',yolo:'YOLO на камере'}[r.source]||r.source);
+const put=(el,text)=>el.textContent=text;
+let active=null,visible=[],center=[0,0],scale=90,base=90,drag=null,photoMode=false;
+const params=new URLSearchParams({run:data.name});
+by('run').value=data.name;
+for(const [i,key] of ['lat','lon','heading'].entries()){
+  if(data.anchor){params.set(key,data.anchor[i]);document.querySelector('[name="'+key+'"]').value=data.anchor[i]}
+}
+by('save').href='/api/map/export.html?'+params;
+by('refresh').href='/map?'+params;
+for(const id of ['refresh','save','back','settings']) by(id).hidden=data.portable;
+if(data.portable&&!data.anchor)put(by('anchorNote'),'Для геопривязки откройте этот вылет на станции.');
+if(data.anchor)put(by('anchorNote'),'WGS84 · '+data.anchor[0]+'°, '+data.anchor[1]+'° · азимут +Y '+data.anchor[2]+'°');
+put(by('caption'),(data.demo?'Демонстрационный вылет':data.name==='live_session'?'Текущая сессия':'Вылет '+data.name)+' · объектов '+rows.length);
+for(const label of classes)by('filter').append(new Option(label,label));
+function blob(name,type,text){
+  const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');
+  a.href=url;a.download='survey_'+data.name+'.'+name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+by('csv').onclick=()=>blob('csv','text/csv;charset=utf-8','\uFEFF'+data.csv);
+if(data.geojson){
+  by('geojson').hidden=false;
+  by('geojson').onclick=()=>blob('geojson','application/geo+json',JSON.stringify(data.geojson,null,2));
+}
+function node(tag,attrs={},text){
+  const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [key,val] of Object.entries(attrs))n.setAttribute(key,val);
+  if(text!==undefined)n.textContent=text;
+  return n;
+}
+const px=x=>300+(x-center[0])*scale,py=y=>200-(y-center[1])*scale;
+function extent(){
+  let minX=-1.5,maxX=1.5,minY=-1.5,maxY=1.5;
+  for(const i of visible){const r=rows[i];if(located(r)){minX=Math.min(minX,r.x_m);maxX=Math.max(maxX,r.x_m);minY=Math.min(minY,r.y_m);maxY=Math.max(maxY,r.y_m)}}
+  center=[(minX+maxX)/2,(minY+maxY)/2];base=scale=Math.min(500/(maxX-minX),320/(maxY-minY));
+}
+function draw(){
+  svg.replaceChildren();
+  const spacing=.5*scale*Math.pow(2,Math.max(0,Math.ceil(Math.log2(24/(.5*scale)))));
+  const grid=node('pattern',{id:'grid',width:spacing,height:spacing,x:px(0),y:py(0),patternUnits:'userSpaceOnUse'});
+  grid.append(node('path',{d:'M '+spacing+' 0 H 0 V '+spacing,fill:'none',stroke:'#c3d2c0'}));
+  const defs=node('defs');defs.append(grid);svg.append(defs);
+  svg.append(node('rect',{width:600,height:400,fill:'url(#grid)'}));
+  svg.append(node('rect',{x:px(-1.5),y:py(1.5),width:3*scale,height:3*scale,fill:'none',stroke:'#8caa91','stroke-width':2,'stroke-dasharray':'7 4'}));
+  svg.append(node('path',{d:'M 0 '+py(0)+' H 600 M '+px(0)+' 0 V 400',fill:'none',stroke:'#86a18b'}));
+  svg.append(node('text',{x:Math.min(570,Math.max(6,px(0)+7)),y:15,fill:'#496d54'},'+Y'));
+  svg.append(node('text',{x:569,y:Math.max(23,Math.min(390,py(0)-7)),fill:'#496d54'},'+X'));
+  svg.append(node('circle',{cx:px(0),cy:py(0),r:3,fill:'#345a4b'}));
+  const ordered=visible.filter(i=>i!==active);if(active!==null)ordered.push(active);
+  for(const i of ordered){
+    const r=rows[i];if(!located(r))continue;
+    const g=node('g',{class:'mark',tabindex:'0',role:'button','aria-label':'Находка '+r.id+' '+r.class_name});
+    g.append(node('title',{},'#'+r.id+' '+r.class_name));
+    const selected=i===active,x=px(r.x_m),y=py(r.y_m);
+    g.append(node('circle',{cx:x,cy:y,r:selected?10:7,fill:selected?'#af482d':'#255e48',stroke:'#fff','stroke-width':2}));
+    g.append(node('text',{x:x+12,y:y+4,fill:'#1b3026','font-size':14,'font-weight':650,'paint-order':'stroke',stroke:'#e9efe1','stroke-width':3},'#'+r.id));
+    g.onclick=()=>select(i);g.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();select(i)}};
+    svg.append(g);
+  }
+  svg.append(node('path',{d:'M 20 369 v 6 h '+spacing+' v -6',fill:'none',stroke:'#345a4b','stroke-width':2}));
+  svg.append(node('text',{x:20,y:364,fill:'#345a4b','font-size':13},num(spacing/scale)+' м'));
+}
+function list(){
+  const cards=by('cards');cards.replaceChildren();
+  for(const i of visible){
+    const r=rows[i],button=document.createElement('button'),meta=document.createElement('span');
+    button.className='item';button.setAttribute('aria-pressed',String(active===i));
+    button.append(document.createTextNode('#'+r.id+' · '+r.class_name));put(meta,percent(r));button.append(meta);
+    button.onclick=()=>select(i);cards.append(button);
+  }
+  put(by('count'),'Находки · '+visible.length);
+}
+function details(){
+  const box=by('detail');box.replaceChildren();
+  if(active===null){put(box,'В этом наборе пока нет находок.');return}
+  const r=rows[active],title=document.createElement('strong');put(title,'#'+r.id+' · '+r.class_name);box.append(title);
+  const fields=[located(r)?'X '+signed(r.x_m)+' м · Y '+signed(r.y_m)+' м':'Координаты отсутствуют',
+    'Уверенность '+percent(r)+' · наблюдений '+r.observations,[source(r),r.camera,r.time].filter(Boolean).join(' · ')];
+  for(const field of fields){if(field){const p=document.createElement('p');put(p,field);box.append(p)}}
+  if(r.crop){const img=document.createElement('img');img.src=r.crop;img.alt='Фрагмент кадра с находкой';box.append(img)}
+}
+function select(i){active=i;list();details();draw()}
+function filter(){
+  visible=[];rows.forEach((r,i)=>{if(!by('filter').value||r.class_name===by('filter').value)visible.push(i)});
+  extent();select(visible[0]??null);
+}
+function zoom(f){
+  scale=Math.max(base*.4,Math.min(base*24,scale*f));draw();
+}
+by('filter').onchange=filter;by('fit').onclick=()=>{extent();draw()};
+by('minus').onclick=()=>zoom(.75);by('plus').onclick=()=>zoom(4/3);
+svg.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?1.18:1/1.18)};
+svg.onpointerdown=e=>{
+  if(e.target.closest('.mark'))return;
+  svg.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,...center];
+};
+svg.onpointermove=e=>{
+  if(!drag)return;
+  const matrix=svg.getScreenCTM();if(!matrix)return;
+  center=[drag[2]-(e.clientX-drag[0])/(matrix.a*scale),drag[3]+(e.clientY-drag[1])/(matrix.d*scale)];draw();
+};
+svg.onlostpointercapture=()=>drag=null;
+if(data.photo){
+  by('photo').src=data.photo;by('layer').hidden=false;
+  by('layer').onclick=()=>{
+    photoMode=!photoMode;by('photo').hidden=!photoMode;svg.hidden=photoMode;
+    svg.style.display=photoMode?'none':'block';
+    for(const id of ['minus','plus','fit','legend'])by(id).hidden=photoMode;
+    put(by('viewTitle'),photoMode?'Снимок площадки':'План площадки');
+    put(by('layer'),photoMode?'План находок':'Снимок площадки');
+  };
+  put(by('layer'),'Снимок площадки');
+}
+filter();
+</script></body></html>

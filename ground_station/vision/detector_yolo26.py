@@ -12,9 +12,14 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ground_station.vision.local_models import COCO_PACKAGING, is_coco, load_model
 
 
 @dataclass
@@ -28,16 +33,14 @@ class TrashDetection:
 class TrashDetectorYOLO26:
     def __init__(
         self,
-        weights_path: str = "yolo26x_int8_openvino_model",
+        weights_path: str = "yolo26n.pt",
         conf_threshold: float = 0.30,
         device: str = "auto",
     ) -> None:
-        from ultralytics import YOLO
-
         self.weights_path = weights_path
         self.conf_threshold = conf_threshold
         self.device = device
-        self.model = YOLO(weights_path, task="detect")
+        self.model = load_model(weights_path)
 
     def predict_image(self, image_path: str | Path) -> List[TrashDetection]:
         kwargs = {
@@ -57,6 +60,8 @@ class TrashDetectorYOLO26:
         names = res.names
         for box in res.boxes:
             cls_id = int(box.cls[0].item())
+            if is_coco(names) and names.get(cls_id) not in COCO_PACKAGING:
+                continue
             conf = float(box.conf[0].item())
             xyxy = [float(v) for v in box.xyxy[0].tolist()]
             detections.append(
@@ -107,7 +112,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_pred = sub.add_parser("predict", help="Инференс на одном фото")
-    p_pred.add_argument("--weights", default="yolo26x_int8_openvino_model")
+    p_pred.add_argument("--weights", default="yolo26n.pt")
     p_pred.add_argument("--device", default="auto", help="Например: intel:npu, cpu, 0")
     p_pred.add_argument("--source", required=True)
     p_pred.add_argument("--conf", type=float, default=0.30)
@@ -124,7 +129,7 @@ def main() -> None:
 
     args = parser.parse_args()
     device = getattr(args, "device", "auto")
-    detector = TrashDetectorYOLO26(args.weights, device=device)
+    detector = TrashDetectorYOLO26(args.weights, conf_threshold=getattr(args, "conf", 0.30), device=device)
 
     if args.cmd == "predict":
         dets = detector.predict_image(args.source)
