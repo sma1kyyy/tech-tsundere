@@ -1373,7 +1373,7 @@ export class DroneScene {
     this.orbit.targetDist = preset.dist;
     this.camLookGoal.set(...preset.target);
     if (this.droneModel) {
-      this.droneModel.setHotspotState(this.hoveredHotspot, this.focusedHotspot);
+      this.droneModel.setHotspotState(null, null);
     }
     this._markShadowDirty(6);
   }
@@ -1384,7 +1384,7 @@ export class DroneScene {
     if (next !== this.hoveredHotspot) {
       this.hoveredHotspot = next;
       if (this.droneModel) {
-        this.droneModel.setHotspotState(this.hoveredHotspot, this.focusedHotspot);
+        this.droneModel.setHotspotState(null, null);
       }
       this._markShadowDirty(4);
     }
@@ -1771,7 +1771,7 @@ export class DroneScene {
     } else {
       // Post-landing interactive / live telemetry / magnetic cushion / exploded mode
       const preset = CAMERA_PRESETS[this.focusedHotspot || 'overview'];
-      const isOptHovered = this.hoveredHotspot === 'cam_opt';
+      const isOptHovered = this.focusedHotspot === 'cam_opt';
       const isOptFocused = this.focusedHotspot === 'cam_opt';
       const hoverOptLift = isOptFocused ? (preset.lift || 0.168) : (isOptHovered ? 0.138 : (preset.lift || 0));
       const wantLift = (!this.telemetryAirborne && this.explodeProgress < 0.05) ? hoverOptLift : 0;
@@ -1893,7 +1893,7 @@ export class DroneScene {
   _updateMainCameraLaserFrustum(dt) {
     if (!this.mainFrustumGroup || !this.droneModel) return;
 
-    const isDirectCamMain = this.hoveredHotspot === 'cam_main' || this.focusedHotspot === 'cam_main';
+    const isDirectCamMain = this.focusedHotspot === 'cam_main';
     const wantScan = !this.landingActive && (isDirectCamMain || this.telemetryAirborne);
     const targetProgress = wantScan ? (isDirectCamMain ? 1.0 : 0.62) : 0.0;
 
@@ -1990,7 +1990,7 @@ export class DroneScene {
     if (!this.optTofConeMesh || !this.optFloorGridMesh || !this.droneModel) return;
 
     const wantOpt = !this.landingActive &&
-      (this.hoveredHotspot === 'cam_opt' || this.focusedHotspot === 'cam_opt');
+      (this.focusedHotspot === 'cam_opt' || this.focusedHotspot === 'cam_opt');
 
     this._optScanProgress = damp(
       this._optScanProgress,
@@ -2121,7 +2121,9 @@ export class DroneScene {
     const orbitLambda = this._isPointerDown ? 15.0 : 6.4;
     this.orbit.az = damp(this.orbit.az, this.orbit.targetAz + scrollAzOffset, orbitLambda, dt);
     this.orbit.el = damp(this.orbit.el, this.orbit.targetEl, orbitLambda, dt);
-    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost, 7.2, dt);
+    const viewportAspect = Math.max(0.2, this.camera.aspect || 1);
+    const fitNarrowScreen = clamp(0.65 / viewportAspect, 1, 1.65);
+    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * fitNarrowScreen, 7.2, dt);
 
     const explodeShiftX = this.explodeProgress * 0.16;
     const goalX = this.camLookGoal.x + explodeShiftX + (this.telemetryAirborne ? this.droneRig.position.x * 0.7 : 0);
@@ -2349,7 +2351,7 @@ export class DroneScene {
     if (next !== this.hoveredHotspot) {
       this.hoveredHotspot = next;
       if (this.droneModel) {
-        this.droneModel.setHotspotState(this.hoveredHotspot, this.focusedHotspot);
+        this.droneModel.setHotspotState(null, null);
       }
       this._markShadowDirty(4);
       if (typeof this.callbacks.onHotspotHover === 'function') {

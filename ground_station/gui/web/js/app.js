@@ -1,7 +1,7 @@
 import { sceneController } from './scene.js';
 import { store, Api } from './api.js';
 import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
-import { PANEL_ORDER, getWindowSpec, renderHoverCard } from './panels.js';
+import { PANEL_ORDER, getWindowSpec } from './panels.js';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR
@@ -18,11 +18,10 @@ let leaderOverlay = null;
 let windowManager = null;
 let lastToastIds = new Set();
 let manualExplode = 0;
-let scrollExplode = 0;
 let lastNudgeTs = 0;
 
 function applyCombinedExplode() {
-  const effective = Math.max(manualExplode, scrollExplode);
+  const effective = manualExplode;
   sceneController.setScrollExplode(effective);
   const rng = $('#rngStageExplode');
   const lbl = $('#lblStageExplode');
@@ -180,8 +179,6 @@ function bindScrollChoreography() {
     const vh = Math.max(1, window.innerHeight);
     const y = window.scrollY || window.pageYOffset || 0;
     // Start exploding smoothly as Editorial Showcase enters viewport
-    scrollExplode = Math.max(0, Math.min(1, (y - vh * 0.12) / (vh * 1.35)));
-    applyCombinedExplode();
     document.body.classList.toggle('is-scrolled-deep', y > vh * 0.32);
     if (leaderOverlay) {
       leaderOverlay.setVisible(sceneController.landed && y <= vh * 0.32);
@@ -389,10 +386,6 @@ function bootstrap() {
   leaderOverlay = new LeaderOverlay(svgEl, badgesEl, {
     onHoverNode: (id) => sceneController.setHoveredHotspot(id),
     onSelectNode: (id) => openOrFocusNode(id),
-    renderHoverCard: (id, bodyEl, st) => renderHoverCard(id, bodyEl, st, {
-      sceneController,
-      onOpenFull: (nid) => openOrFocusNode(nid),
-    }),
   });
   leaderOverlay.setVisible(false);
 

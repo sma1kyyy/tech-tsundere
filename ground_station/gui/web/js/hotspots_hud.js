@@ -2965,7 +2965,6 @@ export class LeaderOverlay {
     );
 
     const damping = 0.28;
-    let hoveredCardItem = null;
 
     for (let i = 0; i < activeItems.length; i += 1) {
       const it = activeItems[i];
@@ -3064,24 +3063,12 @@ export class LeaderOverlay {
         entry.badgeEl.style.transform = `translate3d(${badgeAnchorX.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(${xShiftPct}, -50%)`;
       }
 
-      if (effectiveHoverId === entry.id && !openSet.has(entry.id)) {
-        hoveredCardItem = it;
-      }
     }
 
-    // 5. Обновление и позиционирование интерактивной Hover Quick-Card (если полное окно узла не открыто)
-    if (hoveredCardItem) {
-      this._setHoverCardNode(hoveredCardItem.entry.id, storeState);
-      this._updateHoverCardPosition(hoveredCardItem, vw, vh);
-    } else if (this._activeCardId) {
-      if (this._cardHoverId && openSet.has(this._cardHoverId)) {
-        this._cardHoverId = null;
-        if (!this._localHoverId && this.onHoverNode) {
-          this.onHoverNode(null, null);
-        }
-      }
-      this._setHoverCardNode(null, storeState);
-    }
+    // Подпись указывает на узел. Полная функция открывается по нажатию.
+    // Не монтируем видеопотоки и окна при проходе курсора над моделью.
+    if (this._activeCardId) this._setHoverCardNode(null, storeState);
+
   }
 }
 

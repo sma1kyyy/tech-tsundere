@@ -22,3 +22,5 @@ received/
 .vscode/
 .idea/
 *.log
+
+.venv

@@ -2116,3 +2116,41 @@ body.studio-open .studio-pod { display: flex !important; }
   .tb-btn { letter-spacing: .08em !important; }
 }
 
+
+/* Calm operator layer. The drone remains the visual centre. */
+:root { --ink-3: #5e5a53; }
+.tb-code, .tb-sub, .qd-key, .hud-badge-idx, .hud-badge-metric { display: none !important; }
+.top-bar { height: 58px; padding: 0 clamp(18px, 3vw, 46px); }
+.tb-model { font-size: 13px !important; color: var(--ink) !important; }
+.tb-v { font-size: 12px !important; }
+.tb-btn { font-size: 11px !important; letter-spacing: .04em !important; }
+.quick-dock { gap: clamp(20px, 3vw, 44px) !important; bottom: 30px !important; }
+.qd-item { padding: 10px 0 !important; }
+.qd-lbl { font-size: 13px !important; letter-spacing: .02em !important; color: var(--ink) !important; }
+.hud-badge-head { font-size: 13px !important; font-weight: 650 !important; }
+.hud-node-badge { text-shadow: 0 1px 5px rgba(248, 247, 241, .92) !important; }
+.hud-node-badge:hover .hud-badge-short,
+.hud-node-badge:focus-visible .hud-badge-short { text-decoration: underline; text-underline-offset: 4px; }
+.hud-hover-card { display: none !important; }
+@media (max-width: 700px) {
+  .top-bar { padding: 0 16px; }
+  .tb-telemetry { display: none !important; }
+  .quick-dock { gap: 20px !important; }
+  .qd-lbl { font-size: 12px !important; }
+}
+/* Reveal a single label when the cursor reaches a physical control. */
+.hud-node-badge.is-visible { opacity: 0 !important; pointer-events: none !important; }
+.hud-node-badge.is-visible.is-hovered,
+.hud-node-badge.is-visible.is-active { opacity: 1 !important; pointer-events: auto !important; }
+.hud-leader-group { opacity: 0 !important; }
+.hud-leader-group.is-hovered,
+.hud-leader-group.is-active { opacity: 1 !important; }
+body.is-landed .top-bar,
+body.is-landed .quick-dock { opacity: 1 !important; }
+#btnSync3D, #btnReplayLanding, .stage-hint { display: none !important; }
+.tb-model, .tb-btn, .qd-lbl { text-shadow: 0 1px 2px rgba(248, 247, 241, .82); }
+@media (max-width: 700px) {
+  #btnToggleSimQuick { display: none !important; }
+  .tb-brand { min-width: 0; }
+  .tb-model { font-size: 11px !important; white-space: nowrap; }
+}
