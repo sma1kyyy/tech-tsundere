@@ -239,17 +239,37 @@ class UplinkRelayClient:
         except Exception:
             return None, 0
 
+    def _compress_for_uplink(self, jpg_bytes: Optional[bytes], max_w: int = 640, quality: int = 62) -> Optional[bytes]:
+        if not jpg_bytes or len(jpg_bytes) < 42000:
+            return jpg_bytes
+        try:
+            import cv2
+            import numpy as np
+
+            buf = np.frombuffer(jpg_bytes, dtype=np.uint8)
+            img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if img is None:
+                return jpg_bytes
+            h, w = img.shape[:2]
+            if w > max_w:
+                new_h = max(120, int(round(h * (max_w / float(w)))))
+                img = cv2.resize(img, (max_w, new_h), interpolation=cv2.INTER_AREA)
+            ok, enc = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            return enc.tobytes() if ok else jpg_bytes
+        except Exception:
+            return jpg_bytes
+
     def _fetch_dual_cameras(self) -> Tuple[Optional[bytes], Optional[bytes]]:
         """
         Забирает кадры MAIN (/snapshot/main.jpg с фоллбэком на /snapshot.jpg)
-        и OPT (/snapshot/opt.jpg, опционально; 404/503 игнорируются).
+        и OPT (/snapshot/opt.jpg, опционально; 404/503 игнорируются) и облегчает под LTE/Tailscale.
         """
         main_jpg, code = self._fetch_drone_jpeg("/snapshot/main.jpg", timeout=1.2)
         if main_jpg is None and code in (404, 405, 501):
             main_jpg, _ = self._fetch_drone_jpeg("/snapshot.jpg", timeout=1.2)
 
         opt_jpg, _ = self._fetch_drone_jpeg("/snapshot/opt.jpg", timeout=0.9)
-        return main_jpg, opt_jpg
+        return self._compress_for_uplink(main_jpg, 640, 65), self._compress_for_uplink(opt_jpg, 640, 58)
 
     def _refresh_host_state_once(self, include_scan: bool = False) -> None:
         if self._host_state_provider is None:

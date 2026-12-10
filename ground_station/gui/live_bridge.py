@@ -550,6 +550,14 @@ class DroneBridge:
 
     def configure_relay_client(self, enabled: bool, server_url: str = "") -> Dict[str, Any]:
         if enabled:
+            my_host = platform.node().lower().split(".")[0].replace("v2", "")
+            norm_u = (server_url or "").lower()
+            if (my_host and len(my_host) >= 5 and my_host in norm_u) or self.is_relay_receiving():
+                return {
+                    "ok": False,
+                    "enabled": False,
+                    "error": "Этот сервер уже принимает облачную трансляцию от вашего Mac! Включать отправку самому себе не нужно.",
+                }
             res = self.relay_client.start(
                 server_url=server_url,
                 drone_host=self.host,
@@ -904,7 +912,7 @@ class DroneBridge:
 
             if self.is_agent_alive():
                 cur_st = self.agent_get_json("/status")
-                if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION:
+                if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION and cur_st.get("servo_int_fix") is True:
                     self.sim_enabled = False
                     self._direct_status = cur_st
                     self._direct_last_ts = time.time()
@@ -955,6 +963,7 @@ exit [lindex $result 3]
             remote_cmd = (
                 "if [ -f /tmp/drone_agent.pid ]; then kill $(cat /tmp/drone_agent.pid) 2>/dev/null || true; fi; "
                 f"fuser -k {self.agent_port}/tcp 2>/dev/null || true; sleep 0.4; "
+                f"printf '%s\\n' {q_pass} | sudo -S systemctl stop servo-rc-trigger.service 2>/dev/null || true; "
                 f"printf '%s\\n' {q_pass} | sudo -S systemctl restart media-server && sleep 2 && "
                 f"python3 -u ~/drone_agent.py --port {self.agent_port}"
             )

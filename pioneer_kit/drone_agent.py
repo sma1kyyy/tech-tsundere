@@ -544,16 +544,16 @@ class DroneAgent:
         return cls()
 
     def _call_servo_hw(self, servo_obj: Any, clamped: float) -> bool:
+        # ВАЖНО: Си-демон /usr/bin/pwm-servo на PioneerOS парсит только целые числа (%d %d)
+        # и отвергает float вида "-80.0 0" с ошибкой Invalid numbers! Всегда передаём int.
+        int_ang = int(round(clamped))
         if self._ServoPriority is not None:
             try:
-                res = servo_obj.set_angle(clamped, priority=self._ServoPriority.HIGH)
+                res = servo_obj.set_angle(int_ang, priority=self._ServoPriority.HIGH)
             except TypeError:
-                res = servo_obj.set_angle(int(round(clamped)))
+                res = servo_obj.set_angle(int_ang)
         else:
-            try:
-                res = servo_obj.set_angle(clamped)
-            except TypeError:
-                res = servo_obj.set_angle(int(round(clamped)))
+            res = servo_obj.set_angle(int_ang)
         return True if res is None else bool(res)
 
     def _apply_servo_angle(self, angle: float) -> bool:
@@ -796,6 +796,7 @@ class DroneAgent:
             "last_error": self.last_error,
             "last_run_id": self.last_run_id,
             "soft_land": True,
+            "servo_int_fix": True,
             "agent_version": AGENT_VERSION,
             "logs": list(self.logs),
         }
