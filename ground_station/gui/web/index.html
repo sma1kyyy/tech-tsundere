@@ -39,6 +39,7 @@
       </div>
 
       <div class="tb-actions">
+        <button type="button" id="btnAbout" class="tb-btn" aria-expanded="false" aria-controls="architecture-showcase">О проекте</button>
         <button type="button" id="btnToggleSimQuick" class="tb-btn" title="Включить/выключить встроенный двухкамерный 3D-симулятор">
           <span class="tb-dot" id="tbSimDot"></span>
           <span>Симулятор</span>
@@ -87,6 +88,9 @@
     <!-- НИЖНИЙ ДОК: только то, что нужно по задаче (поиск и картографирование мусора).
          Остальные узлы (связь, надир-камера, телеметрия) доступны прямо на дроне: наведение → карточка. -->
     <nav id="quick-dock" class="quick-dock" aria-label="Основные разделы станции">
+      <button type="button" class="qd-item" data-hotspot="power_link" title="Подключение к дрону и проверка связи">
+        <span class="qd-lbl">Связь</span>
+      </button>
       <button type="button" class="qd-item" data-hotspot="cam_main" title="Курсовая камера и сервоподвес: ручное управление (Клавиша 2)">
         <span class="qd-key">02</span>
         <span class="qd-lbl">Камера</span>

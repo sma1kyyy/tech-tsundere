@@ -460,11 +460,12 @@ function createPowerLinkSpec({ sceneController } = {}) {
     const sig = JSON.stringify([currentSsid, networks.map((n) => [n.ssid || n.name, n.rssi ?? n.signal])]);
     if (sig === lastNetsSig) return;
     lastNetsSig = sig;
-    if (!networks.length) {
-      box.innerHTML = '<div class="hp-empty mono">СЕТИ WI-FI НЕ ОБНАРУЖЕНЫ · ПРОВЕРЬТЕ АДАПТЕР</div>';
+    const droneNetworks = networks.filter((n) => /PMINI2|GEOSCAN|PIONEER/i.test(n.ssid || n.name || ''));
+    if (!droneNetworks.length) {
+      box.innerHTML = '<div class="hp-empty">Дрон не найден. Можно ввести имя сети вручную.</div>';
       return;
     }
-    const sorted = [...networks].sort((a, b) => {
+    const sorted = [...droneNetworks].sort((a, b) => {
       const da = /PMINI2|GEOSCAN|PIONEER/i.test(a.ssid || a.name || '') ? 1 : 0;
       const db = /PMINI2|GEOSCAN|PIONEER/i.test(b.ssid || b.name || '') ? 1 : 0;
       if (da !== db) return db - da;
@@ -2489,7 +2490,7 @@ function createRk3576CoreSpec() {
       pad + ((1.5 - yFwd) / 3.0) * span,
     ];
 
-    ctx.fillStyle = '#080B0E';
+    ctx.fillStyle = '#efede7';
     ctx.fillRect(0, 0, S, S);
 
     // Draw stitched orthophoto overlay inside cage bounds if loaded
@@ -2502,7 +2503,7 @@ function createRk3576CoreSpec() {
 
     // Precision 0.5m tactical grid
     for (let g = -1.5; g <= 1.501; g += 0.5) {
-      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(220, 228, 236, 0.20)' : 'rgba(220, 228, 236, 0.09)';
+      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(48, 47, 43, 0.22)' : 'rgba(48, 47, 43, 0.09)';
       ctx.lineWidth = 1;
       const [x0, y0] = toPx(g, -1.5);
       const [x1, y1] = toPx(g, 1.5);
@@ -2513,7 +2514,7 @@ function createRk3576CoreSpec() {
     }
 
     // Outer 3.0 x 3.0 m boundary
-    ctx.strokeStyle = 'rgba(220, 228, 236, 0.45)';
+    ctx.strokeStyle = 'rgba(48, 47, 43, 0.48)';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(pad, pad, span, span);
 
@@ -2527,8 +2528,8 @@ function createRk3576CoreSpec() {
       const isHi = idx === uiMemory.highlightedDetectionIdx;
 
       // Spatial NMS 0.28m radius ring
-      ctx.strokeStyle = isHi ? '#38BDF8' : 'rgba(232, 93, 36, 0.36)';
-      ctx.fillStyle = isHi ? 'rgba(56, 189, 248, 0.16)' : 'rgba(232, 93, 36, 0.10)';
+      ctx.strokeStyle = isHi ? '#24231f' : 'rgba(88, 82, 70, 0.48)';
+      ctx.fillStyle = isHi ? 'rgba(36, 35, 31, 0.16)' : 'rgba(88, 82, 70, 0.10)';
       ctx.lineWidth = isHi ? 1.5 : 1;
       ctx.beginPath();
       ctx.arc(px, py, nmsPx, 0, Math.PI * 2);
@@ -2536,12 +2537,12 @@ function createRk3576CoreSpec() {
       ctx.stroke();
 
       // Pin marker
-      ctx.fillStyle = isHi ? '#38BDF8' : '#E85D24';
+      ctx.fillStyle = isHi ? '#24231f' : '#625d52';
       ctx.fillRect(px - 3.5, py - 3.5, 7, 7);
 
       // Label tag
       const cls = String(it.class || it.class_name || 'waste').toUpperCase();
-      ctx.fillStyle = '#E2E8F0';
+      ctx.fillStyle = '#38362f';
       ctx.font = '600 8.5px "IBM Plex Mono", monospace';
       ctx.textAlign = 'left';
       ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${cls}`, px + 6, py - 4);
@@ -2553,7 +2554,7 @@ function createRk3576CoreSpec() {
       const df = Number(drone.nose_position[0] || 0);
       const dr = Number(drone.nose_position[1] || 0);
       const [dx, dy] = toPx(dr, df);
-      ctx.strokeStyle = '#22C55E';
+      ctx.strokeStyle = '#24231f';
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(dx - 6, dy); ctx.lineTo(dx + 6, dy);
@@ -2561,7 +2562,7 @@ function createRk3576CoreSpec() {
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(220, 228, 236, 0.55)';
+    ctx.fillStyle = 'rgba(48, 47, 43, 0.58)';
     ctx.font = '500 9px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
     ctx.fillText(orthoImage ? 'ORTHOPHOTO OVERLAY // 3.0×3.0 М' : 'ВЕКТОРНАЯ КАРТА КЛЕТКИ // 3.0×3.0 М', 8, 13);
@@ -3197,20 +3198,126 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
 /* ==========================================================================
    PUBLIC FACTORY: getWindowSpec(id, { sceneController })
    ========================================================================== */
+const TASK_TITLES = {
+  power_link: 'Подключение',
+  cam_main: 'Камера',
+  cam_opt: 'Нижняя камера',
+  motors_front: 'Полёт и поиск',
+  motors_rear: 'Состояние дрона',
+  rk3576_core: 'Карта находок',
+};
+
+function foldTaskSections(id, target) {
+  const panel = target.querySelector('.hud-panel');
+  if (!panel) return;
+  const sections = Array.from(panel.children).filter((el) => el.classList.contains('hp-section'));
+  const detail = (label, nodes) => {
+    if (!nodes.length) return;
+    const box = document.createElement('details');
+    box.className = 'task-more';
+    const summary = document.createElement('summary');
+    summary.textContent = label;
+    box.appendChild(summary);
+    nodes.forEach((node) => box.appendChild(node));
+    panel.appendChild(box);
+  };
+
+  if (id === 'motors_front') {
+    // The flight controls remain visible. Mission planning and model settings
+    // are available when the operator chooses autonomous search.
+    const flight = sections[2];
+    if (flight && sections[0]) sections[0].after(flight);
+    const auto = [sections[1], sections[3]].filter(Boolean);
+    detail('Автоматический поиск', auto);
+    const start = flight?.querySelector('[data-act="start-mission"]');
+    const autoBox = panel.querySelector('.task-more');
+    if (start && autoBox) autoBox.insertBefore(start, autoBox.children[1] || null);
+    detail('Параметры и диагностика', sections.slice(4));
+  } else if (id === 'power_link') {
+    if (sections[2] && sections[0]) panel.insertBefore(sections[2], sections[0]);
+    detail('Симулятор и дополнительные настройки', [sections[1], ...sections.slice(3)].filter(Boolean));
+  } else {
+    const visible = {
+      cam_main: 1,
+      cam_opt: 1,
+      motors_rear: 2,
+      rk3576_core: 2,
+    }[id] ?? sections.length;
+    detail('Дополнительные параметры', sections.slice(visible));
+  }
+
+  const names = {
+    power_link: ['Состояние', 'Симулятор', 'Подключение Wi-Fi'],
+    cam_main: ['Поворот камеры'],
+    cam_opt: ['Положение и высота'],
+    motors_front: ['Готовность к полёту', 'Маршрут', 'Управление', 'Распознавание'],
+    motors_rear: ['Телеметрия', 'Положение в зоне'],
+    rk3576_core: ['Экспорт карты', 'Находки'],
+  }[id] || [];
+  sections.forEach((section, index) => {
+    const tag = section.querySelector('.hp-sec-tag');
+    if (tag && names[index]) tag.textContent = names[index];
+  });
+
+  const actionLabels = {
+    'start-mission': 'Начать поиск',
+    'manual-takeoff': 'Взлёт',
+    'soft-land': 'Посадка',
+    'obstacle-brake': 'Остановить',
+    'scan-wifi': 'Найти сеть',
+    'connect-wifi': 'Подключить Wi-Fi',
+    'connect-ssh': 'Подключить борт',
+    'quick-reconnect': 'Повторить подключение',
+    'stitch-run': 'Собрать снимки',
+    'detect-run': 'Распознать мусор',
+    'pin-now': 'Отметить находку',
+  };
+  panel.querySelectorAll('[data-act]').forEach((button) => {
+    const label = actionLabels[button.dataset.act];
+    if (label) button.textContent = label;
+  });
+  const nudges = {
+    '0,0,0,15': 'Повернуть ↶',
+    '0.25,0,0,0': 'Вперёд',
+    '0,0,0,-15': 'Повернуть ↷',
+    '0,-0.25,0,0': 'Влево',
+    '0,0.25,0,0': 'Вправо',
+    '-0.25,0,0,0': 'Назад',
+    '0,0,0.25,0': 'Выше',
+    '0,0,-0.25,0': 'Ниже',
+  };
+  panel.querySelectorAll('[data-nudge]').forEach((button) => {
+    button.textContent = nudges[button.dataset.nudge] || button.textContent;
+  });
+}
+
+function taskSpec(id, spec) {
+  if (!spec) return null;
+  const render = spec.renderContent;
+  return {
+    ...spec,
+    title: TASK_TITLES[id] || spec.title,
+    renderContent(target) {
+      render.call(spec, target);
+      foldTaskSections(id, target);
+    },
+  };
+}
+
 export function getWindowSpec(id, ctx = {}) {
   switch (id) {
     case 'power_link':
-      return createPowerLinkSpec(ctx);
+      return taskSpec(id, createPowerLinkSpec(ctx));
     case 'cam_main':
-      return createCamMainSpec(ctx);
+      return taskSpec(id, createCamMainSpec(ctx));
     case 'cam_opt':
-      return createCamOptSpec(ctx);
+      return taskSpec(id, createCamOptSpec(ctx));
     case 'motors_front':
-      return createMotorsFrontSpec(ctx);
+      return taskSpec(id, createMotorsFrontSpec(ctx));
     case 'motors_rear':
-      return createMotorsRearSpec(ctx);
+      return taskSpec(id, createMotorsRearSpec(ctx));
     case 'rk3576_core':
-      return createRk3576CoreSpec(ctx);
+      return taskSpec(id, createRk3576CoreSpec(ctx));
     default:
       return null;
   }

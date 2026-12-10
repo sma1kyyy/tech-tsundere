@@ -35,6 +35,7 @@ function applyCombinedExplode() {
 
 function openOrFocusNode(hotspotId) {
   if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
+  if (!windowManager.isOpen(hotspotId)) windowManager.closeAll();
   sceneController.focusHotspot(hotspotId);
 
   if (windowManager.isOpen(hotspotId)) {
@@ -63,6 +64,7 @@ function toggleNodeFromDock(hotspotId) {
 
 function syncQuickDockActive() {
   const openIds = new Set(windowManager ? windowManager.getOpenIds() : []);
+  document.body.classList.toggle('has-task-window', openIds.size > 0);
   const focused = sceneController.focusedHotspot;
   for (const btn of $$('.qd-item[data-hotspot]')) {
     const id = btn.getAttribute('data-hotspot');
@@ -189,6 +191,15 @@ function bindScrollChoreography() {
 }
 
 function bindGlobalControls() {
+  const aboutBtn = $('#btnAbout');
+  aboutBtn?.addEventListener('click', () => {
+    const open = document.body.classList.toggle('is-about-open');
+    aboutBtn.setAttribute('aria-expanded', String(open));
+    aboutBtn.textContent = open ? 'К дрону' : 'О проекте';
+    if (open) $('#architecture-showcase')?.scrollIntoView({ behavior: 'smooth' });
+    else window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
   // Quick-Switch Dock buttons
   for (const btn of $$('.qd-item[data-hotspot]')) {
     const id = btn.getAttribute('data-hotspot');

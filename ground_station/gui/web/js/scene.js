@@ -664,7 +664,7 @@ const CAMERA_PRESETS = {
     el: -0.14,
     dist: 0.40,
     target: [-0.02, 0.112, 0.010],
-    lift: 0.168,
+    lift: 0,
   },
   motors_front: {
     az: 0.76,
@@ -713,6 +713,7 @@ export class DroneScene {
     this._envTactical = null;
     this._envCyclorama = null;
     this.shellSkin = null;
+    this.showSensorVolumes = typeof location !== 'undefined' && /(?:^|[?&])studio=1(?:&|$)/.test(location.search);
 
     // Landing timeline (~3.35 s to touchdown + 0.75 s rotor spindown)
     this.timeSec = 0;
@@ -1088,6 +1089,7 @@ export class DroneScene {
       depthWrite: false,
     });
     cageGroup.add(new THREE.LineSegments(cageGeo, this.cageMat));
+    cageGroup.visible = this.showSensorVolumes;
     this.scene.add(cageGroup);
 
     // Dynamic Contact Shadow directly beneath the drone
@@ -1370,8 +1372,15 @@ export class DroneScene {
     this.orbit.velEl = 0.0;
     this.orbit.targetAz = nearestAngle(this.orbit.az, preset.az);
     this.orbit.targetEl = preset.el;
-    this.orbit.targetDist = preset.dist;
-    this.camLookGoal.set(...preset.target);
+    // Keep the whole aircraft readable next to the task sheet. A close-up
+    // makes the safety cage and controls disappear behind the panel.
+    this.orbit.targetDist = key ? Math.max(0.9, preset.dist) : preset.dist;
+    const sideShift = key && window.innerWidth > 700 ? 0.1 : 0;
+    this.camLookGoal.set(
+      CAMERA_PRESETS.overview.target[0] + Math.cos(preset.az) * sideShift,
+      CAMERA_PRESETS.overview.target[1],
+      CAMERA_PRESETS.overview.target[2] - Math.sin(preset.az) * sideShift,
+    );
     if (this.droneModel) {
       this.droneModel.setHotspotState(null, null);
     }
@@ -1894,7 +1903,7 @@ export class DroneScene {
     if (!this.mainFrustumGroup || !this.droneModel) return;
 
     const isDirectCamMain = this.focusedHotspot === 'cam_main';
-    const wantScan = !this.landingActive && (isDirectCamMain || this.telemetryAirborne);
+    const wantScan = this.showSensorVolumes && !this.landingActive && (isDirectCamMain || this.telemetryAirborne);
     const targetProgress = wantScan ? (isDirectCamMain ? 1.0 : 0.62) : 0.0;
 
     this._mainScanProgress = damp(
@@ -1989,7 +1998,7 @@ export class DroneScene {
   _updateBellyOpticalScannerFX(dt) {
     if (!this.optTofConeMesh || !this.optFloorGridMesh || !this.droneModel) return;
 
-    const wantOpt = !this.landingActive &&
+    const wantOpt = this.showSensorVolumes && !this.landingActive &&
       (this.focusedHotspot === 'cam_opt' || this.focusedHotspot === 'cam_opt');
 
     this._optScanProgress = damp(
