@@ -2883,7 +2883,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <button type="button" class="hp-btn hp-btn-xs" data-hc-act="reconnect">${iconSvg('link', 11)} <span>10.42.0.1</span></button>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
-          <span>ОТКРЫТЬ ПАНЕЛЬ СВЯЗИ И WI-FI</span><span>↗</span>
+          <span>Панель связи</span><span>↗</span>
         </button>
       </div>
     `;
@@ -2893,7 +2893,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
         <div class="hc-head">
           <div>
             <div class="hc-code">${esc(meta.code)}</div>
-            <div class="hc-title">КУРСОВАЯ КАМЕРА + СЕРВО</div>
+            <div class="hc-title">Курсовая камера</div>
           </div>
           <span class="hp-badge tone-orange mono" data-hc-bind="gimbal">+10°</span>
         </div>
@@ -2921,7 +2921,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
         <div class="hc-head">
           <div>
             <div class="hc-code">${esc(meta.code)}</div>
-            <div class="hc-title">СКАНЕР НАДИРА −90° + TOF</div>
+            <div class="hc-title">Надир −90°</div>
           </div>
           <span class="hp-badge tone-cyan mono" data-hc-bind="tof">TOF: 0.00 М</span>
         </div>
@@ -2946,7 +2946,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
         <div class="hc-head">
           <div>
             <div class="hc-code">${esc(meta.code)}</div>
-            <div class="hc-title">ПУЛЬТ МИССИИ И НЕЙРОСЕТИ</div>
+            <div class="hc-title">Поиск мусора</div>
           </div>
           <span class="hp-badge mono" data-hc-bind="pf">CHECK</span>
         </div>
@@ -2970,7 +2970,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
         <div class="hc-head">
           <div>
             <div class="hc-code">${esc(meta.code)}</div>
-            <div class="hc-title">6-DOF РАДАР КЛЕТКИ 3×3 М</div>
+            <div class="hc-title">Телеметрия полёта</div>
           </div>
           <span class="hp-badge tone-cyan mono" data-hc-bind="net">СЕТКА: — М</span>
         </div>
@@ -2994,7 +2994,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
         <div class="hc-head">
           <div>
             <div class="hc-code">${esc(meta.code)}</div>
-            <div class="hc-title">КАРТА МУСОРА И GEOJSON</div>
+            <div class="hc-title">Карта находок</div>
           </div>
           <span class="hp-badge tone-orange mono" data-hc-bind="count">0 ОБЪЕКТОВ</span>
         </div>

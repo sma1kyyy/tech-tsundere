@@ -144,8 +144,8 @@ export const HOTSPOT_META = {
     index: '01',
     key: '1',
     code: 'NODE 01 · PWR/LINK',
-    title: 'СВЯЗЬ И ПОДКЛЮЧЕНИЕ',
-    short: 'LINK / WI-FI',
+    title: 'Связь с бортом',
+    short: 'Связь',
     preferredSide: 'left',
     metric(storeState) {
       const modeCode = formatModeCode(storeState);
@@ -160,8 +160,8 @@ export const HOTSPOT_META = {
     index: '02',
     key: '2',
     code: 'NODE 02 · OV13B10',
-    title: 'КАМЕРА MAIN + СЕРВОПОДВЕС',
-    short: 'OV13B10 SERVO',
+    title: 'Курсовая камера',
+    short: 'Камера',
     preferredSide: 'right',
     metric(storeState) {
       const d = storeState && storeState.drone;
@@ -181,8 +181,8 @@ export const HOTSPOT_META = {
     index: '03',
     key: '3',
     code: 'NODE 03 · OV9281/VI5300',
-    title: 'КАМЕРА OPT (НАДИР −90°)',
-    short: 'OV9281 NADIR',
+    title: 'Надир −90°',
+    short: 'Надир −90°',
     preferredSide: 'right',
     metric(storeState) {
       const d = storeState && storeState.drone;
@@ -205,8 +205,8 @@ export const HOTSPOT_META = {
     index: '04',
     key: '4',
     code: 'NODE 04 · PROPULSION/AI',
-    title: 'УПРАВЛЕНИЕ ПОЛЁТОМ, МИССИЯ И ИИ',
-    short: 'FLIGHT & YOLO26',
+    title: 'Поиск мусора',
+    short: 'Поиск мусора',
     preferredSide: 'left',
     metric(storeState) {
       const d = storeState && storeState.drone;
@@ -222,8 +222,8 @@ export const HOTSPOT_META = {
     index: '05',
     key: '5',
     code: 'NODE 05 · 6-DOF/CAGE',
-    title: 'ТЕЛЕМЕТРИЯ, ГЕОФЕНСИНГ 3×3×3 М И АРХИВ',
-    short: '6-DOF & BLACKBOX',
+    title: 'Телеметрия полёта',
+    short: 'Полёт',
     preferredSide: 'left',
     metric(storeState) {
       const d = storeState && storeState.drone;
@@ -242,8 +242,8 @@ export const HOTSPOT_META = {
     index: '06',
     key: '6',
     code: 'NODE 06 · RK3576 NPU',
-    title: 'КАРТА МУСОРА И ОРТОФОТОПЛАН',
-    short: 'RK3576 MAP/GIS',
+    title: 'Карта находок',
+    short: 'Карта',
     preferredSide: 'right',
     metric(storeState) {
       const v = storeState && storeState.vision;
@@ -2018,8 +2018,8 @@ export class LeaderOverlay {
     this._cardPosInitialized = false;
     this._cardSmoothX = 0;
     this._cardSmoothY = 0;
-    this._lastCardTx = NaN;
-    this._lastCardTy = NaN;
+    this._lastCardTx = -1e4;
+    this._lastCardTy = -1e4;
     this._hoverCardCleanup = null;
     this._hoverCardUpdater = null;
     this._hoverCardUpdaterIsWindowSig = false;
@@ -2630,60 +2630,43 @@ export class LeaderOverlay {
   _updateHoverCardPosition(activeItem, vw, vh) {
     if (!this._hoverCardEl || !activeItem || !this._activeCardId) return;
 
-    const { entry, side } = activeItem;
-    const sx = entry.smoothShelfX;
-    const sy = entry.smoothShelfY;
-    const bw = entry.badgeW;
-    const bh = entry.badgeH;
+    const { entry } = activeItem;
 
-    const badgeLeft = side === 'right' ? (sx + 6) : (sx - 6 - bw);
-    const badgeRight = badgeLeft + bw;
-    const badgeTop = sy - bh * 0.5;
-    const badgeBottom = sy + bh * 0.5;
+    /* Карточка встаёт рядом с САМОЙ ДЕТАЛЬЮ (3D-якорь), а не у подписи:
+       подпись специально отодвигается в сторону, чтобы не закрывать дрон,
+       и карточка уезжала вместе с ней в угол экрана. */
+    const ax = typeof entry.anchorX === 'number' ? entry.anchorX : entry.smoothShelfX;
+    const ay = typeof entry.anchorY === 'number' ? entry.anchorY : entry.smoothShelfY;
 
     const cardW = Math.min(vw - 24, this._hoverCardW > 40 ? this._hoverCardW : (vw < 700 ? 284 : 312));
     const cardH = this._hoverCardH > 40 ? this._hoverCardH : 228;
 
-    const padX = 12;
-    const topSafe = 54;
-    const botSafe = 60;
-    const gap = 8;
+    const padX = 14;
+    const topSafe = 74;
+    const botSafe = 64;
+    const gap = 26;
+
+    const roomRight = (vw - padX) - (ax + gap) - cardW;
+    const roomLeft = (ax - gap) - padX - cardW;
 
     let rawX;
-    let rawY;
+    let rawY = ay - cardH * 0.34;
 
-    if (side === 'right') {
-      const outerRightX = badgeRight + gap;
-      if (outerRightX + cardW <= vw - padX) {
-        rawX = outerRightX;
-        rawY = sy - cardH * 0.36;
-      } else {
-        rawX = badgeLeft;
-        const roomBelow = (vh - botSafe) - (badgeBottom + gap);
-        const roomAbove = (badgeTop - gap) - topSafe;
-        rawY = (roomBelow >= cardH || roomBelow >= roomAbove)
-          ? (badgeBottom + gap)
-          : (badgeTop - gap - cardH);
-      }
+    if (roomRight >= 0 && roomRight >= roomLeft) {
+      rawX = ax + gap;
+    } else if (roomLeft >= 0) {
+      rawX = ax - gap - cardW;
     } else {
-      const outerLeftX = badgeLeft - gap - cardW;
-      if (outerLeftX >= padX) {
-        rawX = outerLeftX;
-        rawY = sy - cardH * 0.36;
-      } else {
-        rawX = badgeRight - cardW;
-        const roomBelow = (vh - botSafe) - (badgeBottom + gap);
-        const roomAbove = (badgeTop - gap) - topSafe;
-        rawY = (roomBelow >= cardH || roomBelow >= roomAbove)
-          ? (badgeBottom + gap)
-          : (badgeTop - gap - cardH);
-      }
+      rawX = Math.max(padX, Math.min(vw - padX - cardW, ax - cardW * 0.5));
+      rawY = ay + gap + 26;
     }
 
     const maxX = Math.max(padX, vw - cardW - padX);
     const maxY = Math.max(topSafe, vh - cardH - botSafe);
     const clampedX = Math.max(padX, Math.min(maxX, rawX));
     const clampedY = Math.max(topSafe, Math.min(maxY, rawY));
+
+    const side = rawX >= ax ? 'right' : 'left';
 
     if (this._hoverCardSide !== side) {
       this._hoverCardSide = side;
@@ -2705,6 +2688,8 @@ export class LeaderOverlay {
     }
 
     if (
+      !Number.isFinite(this._lastCardTx) ||
+      !Number.isFinite(this._lastCardTy) ||
       Math.abs(this._cardSmoothX - this._lastCardTx) >= 0.05 ||
       Math.abs(this._cardSmoothY - this._lastCardTy) >= 0.05
     ) {
@@ -3030,6 +3015,8 @@ export class LeaderOverlay {
         entry.lastSx = sx;
         entry.lastSy = sy;
         entry.lastDrawnSide = side;
+        entry.anchorX = anchorX;
+        entry.anchorY = anchorY;
 
         // 1. Точное позиционирование ретикула на 3D-проекции узла
         entry.reticleEl.setAttribute('transform', `translate(${anchorX.toFixed(1)} ${anchorY.toFixed(1)})`);

@@ -202,142 +202,19 @@ function createStageSpotlightPoolTexture() {
   return tex;
 }
 
-function createPadDecalTexture(mode = 'tactical') {
-  const isLight = mode === 'cyclorama';
-  const s = 1024;
+/* Пол сцены: одна ровная поверхность без разметки.
+   Раньше здесь была тактическая сетка, штемпели и окружности
+   посадочной площадки — визуальный мусор, по требованию заказчика
+   на главном экране их быть не должно. */
+function createPadDecalTexture() {
+  const s = 4;
   const c = document.createElement('canvas');
   c.width = s;
   c.height = s;
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, s, s);
-
-  const half = s / 2;
-  const pxPerMeter = s / 3.0; // full 3.0 x 3.0 m pad
-
-  const colSubGrid = isLight ? 'rgba(30, 38, 50, 0.085)' : 'rgba(148, 163, 184, 0.08)';
-  const colMainGrid = isLight ? 'rgba(24, 30, 40, 0.17)' : 'rgba(148, 163, 184, 0.15)';
-  const colOuter = isLight ? 'rgba(22, 27, 36, 0.46)' : 'rgba(203, 213, 225, 0.32)';
-  const colGeo = isLight ? 'rgba(210, 81, 28, 0.68)' : 'rgba(232, 93, 36, 0.58)';
-  const colGeoCorner = isLight ? 'rgba(210, 81, 28, 0.96)' : 'rgba(232, 93, 36, 0.92)';
-  const colRing1 = isLight ? 'rgba(22, 27, 36, 0.52)' : 'rgba(226, 232, 240, 0.40)';
-  const colRing2 = isLight ? 'rgba(2, 132, 199, 0.58)' : 'rgba(56, 189, 248, 0.42)';
-  const colReticle = isLight ? 'rgba(22, 27, 36, 0.58)' : 'rgba(226, 232, 240, 0.46)';
-  const colTextMain = isLight ? 'rgba(22, 27, 36, 0.72)' : 'rgba(203, 213, 225, 0.56)';
-  const colTextSub = isLight ? 'rgba(51, 65, 85, 0.58)' : 'rgba(148, 163, 184, 0.45)';
-
-  ctx.save();
-  ctx.translate(half, half);
-
-  // Subtle sub-grid (0.25 m intervals)
-  ctx.strokeStyle = colSubGrid;
-  ctx.lineWidth = 1;
-  for (let m = -1.5; m <= 1.501; m += 0.25) {
-    const p = m * pxPerMeter;
-    ctx.beginPath();
-    ctx.moveTo(p, -half);
-    ctx.lineTo(p, half);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-half, p);
-    ctx.lineTo(half, p);
-    ctx.stroke();
-  }
-
-  // Primary 0.50 m tactical grid
-  ctx.strokeStyle = colMainGrid;
-  ctx.lineWidth = 1.5;
-  for (let m = -1.5; m <= 1.501; m += 0.5) {
-    const p = m * pxPerMeter;
-    ctx.beginPath();
-    ctx.moveTo(p, -half);
-    ctx.lineTo(p, half);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-half, p);
-    ctx.lineTo(half, p);
-    ctx.stroke();
-  }
-
-  // Outer 3.0 x 3.0 m cage boundary
-  const outer = 1.485 * pxPerMeter;
-  ctx.strokeStyle = colOuter;
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(-outer, -outer, outer * 2, outer * 2);
-
-  // Software geofence boundary (±1.05 m)
-  const geo = 1.05 * pxPerMeter;
-  ctx.strokeStyle = colGeo;
-  ctx.lineWidth = 2;
-  ctx.setLineDash([14, 10]);
-  ctx.strokeRect(-geo, -geo, geo * 2, geo * 2);
-  ctx.setLineDash([]);
-
-  // Corner brackets on geofence
-  const bk = 28;
-  ctx.strokeStyle = colGeoCorner;
-  ctx.lineWidth = 3;
-  for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-    ctx.beginPath();
-    ctx.moveTo(sx * geo, sy * geo - sy * bk);
-    ctx.lineTo(sx * geo, sy * geo);
-    ctx.lineTo(sx * geo - sx * bk, sy * geo);
-    ctx.stroke();
-  }
-
-  // Central landing helipad rings
-  const r1 = 0.34 * pxPerMeter;
-  const r2 = 0.24 * pxPerMeter;
-  ctx.strokeStyle = colRing1;
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.arc(0, 0, r1, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = colRing2;
-  ctx.lineWidth = 1.6;
-  ctx.setLineDash([10, 12]);
-  ctx.beginPath();
-  ctx.arc(0, 0, r2, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Precision center reticle
-  ctx.strokeStyle = colReticle;
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(-26, 0);
-  ctx.lineTo(-8, 0);
-  ctx.moveTo(8, 0);
-  ctx.lineTo(26, 0);
-  ctx.moveTo(0, -26);
-  ctx.lineTo(0, -8);
-  ctx.moveTo(0, 8);
-  ctx.lineTo(0, 26);
-  ctx.stroke();
-
-  // Forward heading arrow (+Z forward)
-  ctx.fillStyle = colGeoCorner;
-  ctx.beginPath();
-  ctx.moveTo(0, r1 + 26);
-  ctx.lineTo(-11, r1 + 6);
-  ctx.lineTo(11, r1 + 6);
-  ctx.closePath();
-  ctx.fill();
-
-  // Stencil technical typography
-  ctx.fillStyle = colTextMain;
-  ctx.font = '600 16px "IBM Plex Mono", ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText('GEOSCAN PIONEER MINI 2 // PAD 01', 0, -r1 - 24);
-  ctx.fillStyle = colTextSub;
-  ctx.font = '500 13px "IBM Plex Mono", ui-monospace, monospace';
-  ctx.fillText('CAGE 3.0 × 3.0 × 3.0 M · GEOFENCE ±1.05 M · FLU +X', 0, -r1 - 6);
-
-  ctx.restore();
-
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
   return tex;
 }
 
@@ -829,7 +706,7 @@ export class DroneScene {
     };
 
     // Studio theme & shell skin state ('tactical' default, 'cyclorama' seamless switch)
-    this.theme = 'tactical';
+    this.theme = 'cyclorama';   /* по умолчанию — светлая студия, не тактический HUD */
     this._themeBlend = 0.0; // 0 = tactical, 1 = cyclorama
     this._themeGoal = 0.0;
     this._activeEnvMode = 'tactical';
@@ -1156,7 +1033,7 @@ export class DroneScene {
     this.padDecalTactical = new THREE.Mesh(
       padGeo,
       new THREE.MeshBasicMaterial({
-        map: createPadDecalTexture('tactical'),
+        map: createPadDecalTexture(),
         transparent: true,
         opacity: 0.95,
         depthWrite: false,
@@ -1169,7 +1046,7 @@ export class DroneScene {
     this.padDecalCyclorama = new THREE.Mesh(
       padGeo,
       new THREE.MeshBasicMaterial({
-        map: createPadDecalTexture('cyclorama'),
+        map: createPadDecalTexture(),
         transparent: true,
         opacity: 0.0,
         depthWrite: false,
@@ -2257,7 +2134,11 @@ export class DroneScene {
 
     const az = this.orbit.az + this.mouseParallax.x * 0.052;
     const el = clamp(this.orbit.el + this.mouseParallax.y * 0.032, -0.26, 1.28);
-    const r = this.orbit.dist;
+    /* На вытянутых экранах горизонтальный угол обзора уже —
+       отходим дальше, чтобы дрон целиком помещался в кадр. */
+    const asp = this.camera.aspect || 1;
+    const fit = asp < 1 ? Math.min(1.95, 0.74 / asp) : 1;
+    const r = this.orbit.dist * fit;
 
     const camX = this.camLookTarget.x + Math.sin(az) * Math.cos(el) * r;
     const camY = Math.max(0.022, this.camLookTarget.y + Math.sin(el) * r);

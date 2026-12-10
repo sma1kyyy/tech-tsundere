@@ -26,30 +26,15 @@
         <span class="tb-pulse" id="tbPulse"></span>
         <div class="tb-ident">
           <span class="tb-code">TECH-TSUNDERE // КОМАНДА «ЦУНДЕРЕ»</span>
-          <span class="tb-model">ГЕОСКАН ПИОНЕР МИНИ 2 · RK3576</span>
+          <span class="tb-model">ГЕОСКАН ПИОНЕР МИНИ 2<span class="tb-sub"> · RK3576</span></span>
         </div>
       </div>
 
+      <!-- Только состояние режима: никаких выдуманных метрик на главном экране -->
       <div class="tb-telemetry">
         <div class="tb-cell">
-          <span class="tb-k">КАНАЛ</span>
+          <span class="tb-k">РЕЖИМ</span>
           <span class="tb-v" id="tbMode">STANDBY</span>
-        </div>
-        <div class="tb-cell">
-          <span class="tb-k">ПИТАНИЕ 2S</span>
-          <span class="tb-v" id="tbBattery">--.-- В</span>
-        </div>
-        <div class="tb-cell">
-          <span class="tb-k">ПОТОК OPT</span>
-          <span class="tb-v" id="tbNav">OPT: --</span>
-        </div>
-        <div class="tb-cell">
-          <span class="tb-k">TOF / ВЫСОТА</span>
-          <span class="tb-v" id="tbAlt">0.00 М</span>
-        </div>
-        <div class="tb-cell">
-          <span class="tb-k">НЕЙРОСЕТЬ</span>
-          <span class="tb-v" id="tbYolo">YOLO26 · --</span>
         </div>
       </div>
 
@@ -64,17 +49,14 @@
         <button type="button" id="btnReplayLanding" class="tb-btn" title="Повторить кинематографичную двухступенчатую посадку">
           <span>ПОВТОР</span>
         </button>
-        <a href="#architecture-showcase" id="btnJumpArch" class="tb-btn">
-          <span>АРХИТЕКТУРА</span>
-        </a>
         <button type="button" id="btnEmergencySoftLand" class="tb-btn tb-btn-danger" title="Двухступенчатая мягкая посадка без дизарма в воздухе (горячая клавиша Esc)">
-          <span>ПОСАДКА [ESC]</span>
+          <span>ПОСАДКА<span class="tb-sub"> [ESC]</span></span>
         </button>
       </div>
     </header>
 
     <!-- КОМПАКТНЫЙ СТУДИЙНЫЙ КОНТРОЛЛЕР СЦЕНЫ И CAD-ВЗРЫВА (проявляется после посадки) -->
-    <aside id="studio-pod" class="studio-pod" aria-label="Студийные режимы 3D-модели">
+    <aside id="studio-pod" class="studio-pod" hidden aria-label="Студийные режимы 3D-модели">
       <div class="sp-group">
         <span class="sp-lbl">СЦЕНА</span>
         <div class="sp-segs">
@@ -99,38 +81,27 @@
 
     <!-- ПОДСКАЗКА СЦЕНЫ И ИНДИКАТОР СКРОЛЛА (ненавязчивые микро-подписи после посадки) -->
     <div id="stage-hint" class="stage-hint">
-      <span>НАВЕДИТЕ НА УЗЕЛ ДЛЯ БЫСТРОГО ОКНА · КЛИК — ПОЛНАЯ ПАНЕЛЬ · [1–6] УЗЛЫ · [WASD] ШАГИ · [ESC] ПОСАДКА</span>
+      <span>Потяните, чтобы рассмотреть</span>
     </div>
 
-    <!-- НИЖНИЙ ДОК БЫСТРОГО ПЕРЕКЛЮЧЕНИЯ УЗЛОВ (Quick-Switch Dock 1..6) -->
-    <nav id="quick-dock" class="quick-dock" aria-label="Быстрый доступ к узлам БПЛА">
-      <button type="button" class="qd-item" data-hotspot="power_link" title="Узел 01: Связь, Wi-Fi и Симулятор (Клавиша 1)">
-        <span class="qd-key">01</span>
-        <span class="qd-lbl">СВЯЗЬ / WI-FI</span>
-      </button>
-      <button type="button" class="qd-item" data-hotspot="cam_main" title="Узел 02: Передняя камера OV13B10 и Сервоподвес (Клавиша 2)">
+    <!-- НИЖНИЙ ДОК: только то, что нужно по задаче (поиск и картографирование мусора).
+         Остальные узлы (связь, надир-камера, телеметрия) доступны прямо на дроне: наведение → карточка. -->
+    <nav id="quick-dock" class="quick-dock" aria-label="Основные разделы станции">
+      <button type="button" class="qd-item" data-hotspot="cam_main" title="Курсовая камера и сервоподвес: ручное управление (Клавиша 2)">
         <span class="qd-key">02</span>
-        <span class="qd-lbl">КАМЕРА MAIN</span>
+        <span class="qd-lbl">КАМЕРА</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="cam_opt" title="Узел 03: Нижняя камера OV9281 -90° и ToF VI5300 (Клавиша 3)">
-        <span class="qd-key">03</span>
-        <span class="qd-lbl">КАМЕРА OPT −90°</span>
-      </button>
-      <button type="button" class="qd-item" data-hotspot="motors_front" title="Узел 04: Управление полётом, миссия и YOLO26 (Клавиша 4)">
+      <button type="button" class="qd-item" data-hotspot="motors_front" title="Автоматический поиск мусора и нейросеть YOLO26 (Клавиша 4)">
         <span class="qd-key">04</span>
-        <span class="qd-lbl">ПОЛЁТ И ИИ</span>
+        <span class="qd-lbl">ПОИСК</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="motors_rear" title="Узел 05: 6-DOF Телеметрия, Геофенсинг 3x3x3 м и Архив (Клавиша 5)">
-        <span class="qd-key">05</span>
-        <span class="qd-lbl">6-DOF И АРХИВ</span>
-      </button>
-      <button type="button" class="qd-item" data-hotspot="rk3576_core" title="Узел 06: Карта мусора, Ортофотоплан и GeoJSON (Клавиша 6)">
+      <button type="button" class="qd-item" data-hotspot="rk3576_core" title="Карта находок, ортофотоплан и экспорт GeoJSON (Клавиша 6)">
         <span class="qd-key">06</span>
-        <span class="qd-lbl">КАРТА МУСОРА</span>
+        <span class="qd-lbl">КАРТА</span>
       </button>
       <button type="button" class="qd-item qd-reset" id="btnResetCamera" title="Сбросить ракурс камеры и свернуть окна">
         <span class="qd-key">00</span>
-        <span class="qd-lbl">ОБЗОР 3D</span>
+        <span class="qd-lbl">ОБЗОР</span>
       </button>
     </nav>
   </div>

@@ -452,6 +452,14 @@ function bootstrap() {
   store.startPolling(950);
   store.refreshWifi(false);
   store.refreshRuns();
+
+  /* Студийные настройки (тема сцены, цвет корпуса, CAD-разбор) убраны
+     с главного экрана: открываются по ?studio=1 для отладки и демонстрации. */
+  if (/(^|[?&])studio=1/.test(location.search)) {
+    const pod = $('#studio-pod');
+    if (pod) pod.removeAttribute('hidden');
+    document.body.classList.add('studio-open');
+  }
 }
 
 bootstrap();

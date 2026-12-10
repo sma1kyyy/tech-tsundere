@@ -1672,3 +1672,447 @@ body.theme-cyclorama .hp-seg.is-active {
   .arch-kpi-grid { grid-template-columns: 1fr; }
   .arch-spec-row { grid-template-columns: 1fr; gap: 4px; }
 }
+
+/* ============================================================================
+   V4 · СВЕТЛАЯ ОБОЛОЧКА СТАНЦИИ
+   Требование заказчика: подписи — плавающие надписи без рамок и подложек,
+   один тон, один шрифт, минимум текста. Ниже — переопределение
+   «тактического» слоя, который остался в app.css.
+   ========================================================================== */
+
+:root {
+  --bg:          #ECEAE4;
+  --paper:       #F4F2ED;
+  --paper-2:     #EDEBE5;
+  --paper-3:     #E4E1D9;
+  --card:        rgba(250, 249, 246, 0.90);
+  --card-solid:  #FBFAF7;
+  --card-active: rgba(255, 255, 255, 0.96);
+  --ink:         #1C1B18;
+  --ink-2:       #56534B;
+  --ink-3:       #8E897F;
+  --line:        rgba(28, 27, 24, 0.10);
+  --line-2:      rgba(28, 27, 24, 0.18);
+  --line-hi:     rgba(201, 80, 29, 0.45);
+  --accent:      #C9501D;
+  --accent-bg:   rgba(201, 80, 29, 0.10);
+  --cyan:        #2C6E86;
+  --cyan-bg:     rgba(44, 110, 134, 0.10);
+  --emerald:     #2E7D52;
+  --emerald-bg:  rgba(46, 125, 82, 0.10);
+  --amber:       #96690F;
+  --amber-bg:    rgba(150, 105, 15, 0.12);
+  --crimson:     #B23A2C;
+  --crimson-bg:  rgba(178, 58, 44, 0.10);
+  --shadow:      0 1px 2px rgba(28, 27, 24, .05), 0 10px 28px -16px rgba(28, 27, 24, .30);
+  --shadow-lg:   0 2px 6px rgba(28, 27, 24, .07), 0 28px 64px -22px rgba(28, 27, 24, .36);
+  --dur-fast:    160ms;
+  --dur-label:   180ms;
+  --dur-card:    220ms;
+}
+
+html, body {
+  background: var(--bg) !important;
+  color: var(--ink) !important;
+}
+
+/* ---------- верхняя строка: текст прямо на фоне, без плитки ---------- */
+
+.top-bar {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  height: 44px;
+  padding: 0 20px;
+  gap: 16px;
+  justify-content: flex-start !important;
+}
+.tb-actions { margin-left: auto !important; }
+.tb-telemetry { margin-left: 22px !important; }
+.tb-code {
+  font: 500 9px/1 var(--mono) !important;
+  letter-spacing: .16em !important;
+  color: var(--ink-3) !important;
+}
+.tb-model {
+  font: 600 11.5px/1 var(--sans) !important;
+  letter-spacing: .01em !important;
+  color: var(--ink-2) !important;
+}
+.tb-cell { gap: 8px !important; }
+.tb-k {
+  font: 500 9px/1 var(--mono) !important;
+  letter-spacing: .14em !important;
+  color: var(--ink-3) !important;
+}
+.tb-v {
+  font: 600 11px/1 var(--mono) !important;
+  letter-spacing: .06em !important;
+  color: var(--ink) !important;
+}
+.tb-btn {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid transparent !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: var(--ink-2) !important;
+  font: 600 10px/1 var(--mono) !important;
+  letter-spacing: .13em !important;
+  padding: 7px 1px !important;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.tb-btn:hover { color: var(--ink) !important; border-bottom-color: var(--line-2) !important; }
+.tb-btn.tb-btn-danger { color: var(--accent) !important; }
+.tb-btn.tb-btn-danger:hover { border-bottom-color: var(--accent) !important; }
+.tb-dot { background: var(--ink-3) !important; }
+
+/* ---------- панель студийных настроек: убрана с главного экрана ---------- */
+
+.studio-pod { display: none !important; }
+body.studio-open .studio-pod { display: flex !important; }
+
+/* ---------- подсказка ---------- */
+
+.stage-hint {
+  color: var(--ink-3) !important;
+  font: 500 9px/1 var(--mono) !important;
+  letter-spacing: .2em !important;
+  text-transform: uppercase;
+  opacity: .85 !important;
+}
+
+/* ---------- нижний док: четыре пункта, без плитки ---------- */
+
+.quick-dock {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  padding: 0 !important;
+  gap: 26px !important;
+  bottom: 22px !important;
+}
+.qd-item {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 8px 2px !important;
+  gap: 8px !important;
+  position: relative;
+  transition: color var(--dur-fast) var(--ease);
+}
+.qd-key {
+  font: 500 9px/1 var(--mono) !important;
+  letter-spacing: .1em !important;
+  color: var(--ink-3) !important;
+}
+.qd-lbl {
+  font: 600 11px/1 var(--sans) !important;
+  letter-spacing: .14em !important;
+  text-transform: uppercase;
+  color: var(--ink-2) !important;
+}
+.qd-item:hover .qd-lbl,
+.qd-item.is-active .qd-lbl { color: var(--ink) !important; }
+.qd-item.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 1px;
+  background: var(--accent);
+}
+.qd-item.is-active .qd-key { color: var(--accent) !important; }
+
+/* ---------- подписи узлов: плавающий текст без рамок ---------- */
+
+.hud-node-badge {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: var(--ink) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  padding: 3px 2px !important;
+  transition: color var(--dur-label) var(--ease), opacity var(--dur-label) var(--ease) !important;
+}
+.hud-node-badge:hover,
+.hud-node-badge.is-hovered,
+.hud-node-badge.is-active {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--ink) !important;
+}
+.hud-node-badge.is-active::before { display: none !important; }
+.hud-badge-head {
+  font-family: var(--sans) !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  letter-spacing: .02em !important;
+  text-transform: none !important;
+  gap: 8px !important;
+  color: var(--ink) !important;
+}
+.hud-badge-idx {
+  font-family: var(--mono) !important;
+  font-size: 9.5px !important;
+  font-weight: 500 !important;
+  letter-spacing: .08em !important;
+  color: var(--ink-3) !important;
+}
+.hud-badge-short { color: var(--ink) !important; }
+.hud-badge-pip {
+  width: 4px !important;
+  height: 4px !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: var(--ink-3) !important;
+}
+.hud-node-badge.is-hovered .hud-badge-pip,
+.hud-node-badge.is-active .hud-badge-pip { background: var(--accent) !important; }
+.hud-badge-metric {
+  font-family: var(--mono) !important;
+  font-size: 9px !important;
+  color: var(--ink-3) !important;
+  border-top: 0 !important;
+  margin-top: 3px !important;
+  padding-top: 0 !important;
+}
+
+/* ---------- карточка по наведению: не окно, а лёгкая группа ---------- */
+
+.hud-hover-card {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+.hc-wrap {
+  gap: 10px !important;
+  font-family: var(--sans) !important;
+  font-size: 12px !important;
+  color: var(--ink) !important;
+  background: var(--card) !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  box-shadow: var(--shadow) !important;
+  padding: 12px 14px !important;
+  max-width: 268px !important;
+  animation: hc-in var(--dur-card) var(--ease) both;
+}
+@keyframes hc-in {
+  from { opacity: 0; transform: translateY(5px) scale(.985); }
+  to   { opacity: 1; transform: none; }
+}
+.hc-head {
+  border-bottom: 0 !important;
+  padding-bottom: 0 !important;
+  gap: 10px !important;
+}
+.hc-code { display: none !important; }
+.hc-title {
+  font: 600 13px/1.25 var(--sans) !important;
+  letter-spacing: 0 !important;
+  color: var(--ink) !important;
+}
+.hc-stream-box {
+  height: 116px !important;
+  border: 0 !important;
+  border-radius: 4px !important;
+  background: #0E1116 !important;
+}
+.hc-stream-tag {
+  background: transparent !important;
+  color: rgba(255, 255, 255, .70) !important;
+  font: 500 8.5px/1 var(--mono) !important;
+}
+.hc-grid { gap: 12px !important; }
+.hc-cell {
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  gap: 3px !important;
+}
+.hc-cell .k {
+  font: 500 8.5px/1 var(--mono) !important;
+  letter-spacing: .1em !important;
+  color: var(--ink-3) !important;
+}
+.hc-cell .v {
+  font: 600 11px/1.2 var(--mono) !important;
+  color: var(--ink) !important;
+}
+.hc-actions { gap: 14px !important; }
+
+/* ---------- кнопки и бейджи панелей: без рамок ---------- */
+
+.hp-btn {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-2) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: var(--ink-2) !important;
+  font: 600 10px/1 var(--sans) !important;
+  letter-spacing: .1em !important;
+  padding: 7px 0 !important;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.hp-btn:hover { color: var(--ink) !important; border-bottom-color: var(--ink-3) !important; }
+.hp-btn-accent { color: var(--accent) !important; border-bottom-color: var(--accent) !important; }
+.hp-btn-cyan { color: var(--cyan) !important; border-bottom-color: var(--cyan) !important; }
+.hp-btn-warn { color: var(--amber) !important; }
+.hp-btn-danger { color: var(--crimson) !important; }
+.hp-btn-xs { font-size: 9.5px !important; }
+.hp-badge {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--ink-3) !important;
+  padding: 0 !important;
+  font: 500 9.5px/1 var(--mono) !important;
+}
+.hp-badge.tone-ok, .tone-ok { color: var(--emerald) !important; background: transparent !important; border-color: transparent !important; }
+.hp-badge.tone-cyan, .tone-cyan { color: var(--cyan) !important; background: transparent !important; border-color: transparent !important; }
+.hp-badge.tone-warn, .tone-warn { color: var(--amber) !important; background: transparent !important; border-color: transparent !important; }
+.hp-badge.tone-err, .tone-err { color: var(--crimson) !important; background: transparent !important; border-color: transparent !important; }
+.hp-chip {
+  background: transparent !important;
+  border-color: var(--line) !important;
+  color: var(--ink-2) !important;
+}
+.hp-chk {
+  background: transparent !important;
+  border-color: var(--line) !important;
+  color: var(--ink-2) !important;
+}
+
+/* ---------- окна узлов ---------- */
+
+.hud-win {
+  background: var(--card) !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  color: var(--ink) !important;
+  box-shadow: var(--shadow-lg) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ---------- мобильный ---------- */
+
+@media (max-width: 720px) {
+  .top-bar { padding: 0 14px; gap: 10px; }
+  .tb-code { display: none !important; }
+  .tb-model { font-size: 10.5px !important; }
+  .quick-dock { gap: 14px !important; bottom: 16px !important; }
+  .qd-lbl { font-size: 10px !important; letter-spacing: .08em !important; }
+  .qd-key { display: none !important; }
+  .hc-wrap { max-width: min(78vw, 260px) !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-node-badge, .hc-wrap, .qd-item, .hp-btn, .tb-btn {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+  }
+}
+
+
+/* ---------- карточка по наведению: лёгкая группа у детали, не окно ---------- */
+
+.hud-hover-card { width: 288px !important; }
+.hud-hc-shell {
+  background: var(--card) !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  box-shadow: var(--shadow) !important;
+  color: var(--ink) !important;
+  padding: 13px 15px !important;
+  overflow: visible !important;
+  transition: opacity var(--dur-card) var(--ease), transform var(--dur-card) var(--ease) !important;
+}
+.hud-hover-card.is-open .hud-hc-shell {
+  border-color: transparent !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+.hud-hc-head {
+  border-bottom: 0 !important;
+  padding-bottom: 2px !important;
+  margin-bottom: 7px !important;
+}
+.hud-hc-code { display: none !important; }
+.hud-hc-title {
+  font: 600 13.5px/1.25 var(--sans) !important;
+  letter-spacing: 0 !important;
+  color: var(--ink) !important;
+}
+.hud-hc-ident { color: var(--ink-3) !important; }
+.hud-hc-k {
+  font: 500 8.5px/1 var(--mono) !important;
+  letter-spacing: .1em !important;
+  color: var(--ink-3) !important;
+}
+.hud-hc-v {
+  font: 600 11px/1.2 var(--mono) !important;
+  color: var(--ink) !important;
+}
+.hud-hc-item {
+  background: transparent !important;
+  border-color: var(--line) !important;
+}
+.hud-hc-grid { gap: 10px !important; }
+.hud-hc-metric, .hud-hc-status { color: var(--ink-3) !important; }
+.hud-hc-list { border-color: var(--line) !important; }
+.hud-hc-radar-box {
+  background: transparent !important;
+  border-color: var(--line) !important;
+}
+.hud-hc-btn,
+.hud-hc-open-btn {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-2) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: var(--ink-2) !important;
+  font: 600 10px/1 var(--sans) !important;
+  letter-spacing: .08em !important;
+  padding: 7px 0 !important;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.hud-hc-btn:hover,
+.hud-hc-open-btn:hover { color: var(--ink) !important; border-bottom-color: var(--ink-3) !important; }
+.hud-hc-open-btn { color: var(--accent) !important; border-bottom-color: var(--accent) !important; }
+.hud-hc-foot { border-top: 0 !important; }
+.hud-hc-custom-head { color: var(--ink) !important; }
+
+
+/* ---------- узкий экран: телефон ----------
+   На телефоне подписи вокруг дрона только мешают и налезают друг
+   на друга, поэтому их убираем: навигация живёт в доке, а детали
+   дрона по-прежнему открываются касанием. */
+
+@media (max-width: 520px) {
+  #leader-svg,
+  .hotspot-badges { display: none !important; }
+  #btnSync3D,
+  #btnReplayLanding { display: none !important; }
+  .tb-actions { gap: 14px !important; }
+  .tb-model { letter-spacing: 0 !important; }
+  .quick-dock { gap: 20px !important; }
+  .qd-lbl { font-size: 9.5px !important; letter-spacing: .1em !important; }
+  .stage-hint { font-size: 8.5px !important; letter-spacing: .16em !important; }
+}
+
+
+@media (max-width: 520px) {
+  .tb-sub { display: none !important; }
+  .tb-btn { letter-spacing: .08em !important; }
+}
+
