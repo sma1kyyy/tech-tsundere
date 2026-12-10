@@ -46,18 +46,22 @@ class CameraModel:
     @classmethod
     def from_profile(cls, profile_path: Path, width: int, height: int,
                      gimbal_deg: float = -80.0, forward_deg: float = 90.0) -> "CameraModel":
-        """Загружает camera_profile.json (camera_calib.py) и масштабирует под реальный размер кадра."""
+        """Загружает camera_profile.json (camera_calib.py) с сохранением квадратного пикселя."""
         p = json.loads(Path(profile_path).read_text(encoding="utf-8"))
         sx = width / float(p["image_width"])
-        sy = height / float(p["image_height"])
-        dist = tuple(float(v) for v in (p.get("dist_coeffs") or ()))
-        return cls(width, height, p["fx"] * sx, p["fy"] * sy, p["cx"] * sx, p["cy"] * sy,
+        same_aspect = abs((width / float(height)) - (float(p["image_width"]) / float(p["image_height"]))) < 0.03
+        dist = tuple(float(v) for v in (p.get("dist_coeffs") or ())) if same_aspect else ()
+        return cls(width, height, p["fx"] * sx, p["fy"] * sx, width / 2.0, height / 2.0,
                    gimbal_deg, forward_deg, dist)
 
     @property
     def pitch_rad(self) -> float:
-        pitch = min(90.0, max(10.0, abs(self.gimbal_deg)))
-        return math.radians(pitch)
+        # На Пионере Мини 2: -80° (или -90° для нижней OPT) = строго вниз (90° депрессии),
+        # 0° = 10° ниже горизонта, +10° = строго горизонт (0°), +30° = 20° выше горизонта.
+        # Документация Геоскан: 0 = 10° ниже горизонта, +10 = горизонт, -80 = строго вниз (надир).
+        # Нижняя фиксированная камера OPT передаётся как gimbal_deg = -90 (тоже надир).
+        dep_deg = max(-45.0, min(90.0, 10.0 - self.gimbal_deg))
+        return math.radians(dep_deg)
 
     def _normalized_ray(self, u: float, v: float) -> Tuple[float, float]:
         if self.dist_coeffs and any(abs(c) > 1e-12 for c in self.dist_coeffs):
@@ -71,15 +75,20 @@ class CameraModel:
             return float(undist[0, 0, 0]), float(undist[0, 0, 1])
         return (u - self.cx) / self.fx, (v - self.cy) / self.fy
 
-    def pixel_to_offset(self, u: float, v: float, altitude_m: float) -> Optional[Tuple[float, float]]:
+    def pixel_to_offset(self, u: float, v: float, altitude_m: float,
+                        max_slant_m: float = 6.0) -> Optional[Tuple[float, float]]:
         """Смещение точки пола (вперёд, вправо) в метрах относительно точки под камерой."""
         a, b = self._normalized_ray(u, v)
         p = self.pitch_rad
         denom = b * math.cos(p) + math.sin(p)
-        if denom <= 1e-6:
-            return None  # Луч выше горизонта — не пересекает пол.
+        if denom <= 0.06:
+            return None  # Луч выше или слишком близко к горизонту — не пересекает пол клетки.
         t = altitude_m / denom
-        return t * (math.cos(p) - b * math.sin(p)), t * a
+        fwd_m = t * (math.cos(p) - b * math.sin(p))
+        right_m = t * a
+        if math.hypot(fwd_m, right_m) > max_slant_m:
+            return None
+        return fwd_m, right_m
 
     def offset_to_room(self, forward_m: float, right_m: float) -> Tuple[float, float]:
         phi = math.radians(self.forward_deg)
@@ -97,7 +106,10 @@ class CameraModel:
 
     def gsd_m_per_px(self, altitude_m: float) -> float:
         """Размер пикселя на полу в центре кадра (м/пикс)."""
-        return altitude_m / (self.fx * math.sin(self.pitch_rad))
+        s = math.sin(self.pitch_rad)
+        if s <= 0.08:
+            return 0.0
+        return altitude_m / (self.fx * s)
 
 
 @dataclass

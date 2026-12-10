@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""
+Полевой ретранслятор (Uplink Relay) для Геоскан Пионер Мини 2 — tech-tsundere («Цундере»).
+
+Позволяет любому ноутбуку в поле (например, MacBook, подключённому по Wi-Fi к дрону 10.42.0.1
+и одновременно к интернету через iPhone USB / LTE-модем) транслировать в реальном времени:
+  - два видеопотока с борта: основную камеру (MAIN) и камеру оптического потока (OPT),
+  - полную телеметрию бортового агента (/status),
+  - двунаправленные команды управления полётом, подвесом и LED с удалённого публичного сервера
+    (Tailscale Funnel https://miwifi-rd04-srv.tail9832cb.ts.net, http://100.74.154.125:8080
+    или Cloudflare Quick Tunnel https://*.trycloudflare.com).
+
+Зависимости: ТОЛЬКО стандартная библиотека Python 3 (zero external packages).
+
+Пример CLI:
+    python3 ground_station/gui/uplink_relay.py \
+        --server http://miwifi-rd04-srv.tail9832cb.ts.net:8080 \
+        --drone-host 10.42.0.1 --drone-port 8866
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import signal
+import ssl
+import sys
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
+
+# Для локальной сети дрона (10.42.0.1) строго обходим системные HTTP/SOCKS-прокси
+DRONE_OPENER = build_opener(ProxyHandler({}))
+
+
+def _make_permissive_ssl_context() -> ssl.SSLContext:
+    """SSL-контекст для удалённого сервера (поддерживает Tailscale Funnel, Cloudflare и self-signed сертификаты)."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+SSL_CONTEXT = _make_permissive_ssl_context()
+
+
+def normalize_server_url(server_url: str) -> str:
+    """Приводит URL удалённого сервера к базовому виду без завершающего слэша."""
+    raw = (server_url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        host_part = raw.split("/", 1)[0]
+        has_port = ":" in host_part
+        is_public_tls_domain = (
+            host_part.endswith(".ts.net")
+            or host_part.endswith(".trycloudflare.com")
+        )
+        scheme = "https://" if (is_public_tls_domain and not has_port) else "http://"
+        raw = scheme + raw
+    raw = raw.rstrip("/")
+    if raw.endswith("/api/relay/push"):
+        raw = raw[: -len("/api/relay/push")]
+    return raw
+
+
+class UplinkRelayClient:
+    """
+    Клиент двунаправленной ретрансляции Дрон (10.42.0.1:8866) <-> Удалённый веб-сервер.
+    Потокобезопасен, может импортироваться напрямую в live_bridge.py / server.py или запускаться из CLI.
+    """
+
+    def __init__(self, default_hz: float = 10.0) -> None:
+        self._default_hz = max(1.0, min(25.0, float(default_hz)))
+        self._lock = threading.Lock()
+        self._cmd_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+        self._running: bool = False
+        self._server_url: str = ""
+        self._drone_host: str = "10.42.0.1"
+        self._drone_port: int = 8866
+        self._token: str = ""
+        self._target_hz: float = self._default_hz
+
+        self._connected: bool = False
+        self._drone_connected: bool = False
+        self._push_fps: float = 0.0
+        self._frames_sent: int = 0
+        self._commands_executed: int = 0
+        self._last_error: str = ""
+        self._last_push_ts: float = 0.0
+        self._latency_ms: float = 0.0
+
+        self._pending_results: List[Dict[str, Any]] = []
+
+    # ------------------------------------------------------------------ Public API
+    def start(
+        self,
+        server_url: str,
+        drone_host: str = "10.42.0.1",
+        drone_port: int = 8866,
+        token: str = "",
+        hz: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Запускает (или перезапускает с новыми параметрами) фоновый поток ретрансляции (~8-12 Гц)."""
+        norm_url = normalize_server_url(server_url)
+        if not norm_url:
+            return {"ok": False, "error": "Не указан URL удалённого сервера (server_url)", **self.get_status()}
+
+        parsed = urlparse(norm_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": f"Некорректный server_url: {server_url}", **self.get_status()}
+
+        # Если уже запущен — аккуратно останавливаем предыдущий рабочий поток перед стартом нового
+        if self._running:
+            self.stop()
+
+        with self._lock:
+            self._server_url = norm_url
+            self._drone_host = (drone_host or "10.42.0.1").strip() or "10.42.0.1"
+            self._drone_port = int(drone_port or 8866)
+            self._token = (token or "").strip()
+            self._target_hz = max(1.0, min(25.0, float(hz if hz is not None else self._default_hz)))
+            self._connected = False
+            self._drone_connected = False
+            self._push_fps = 0.0
+            self._last_error = ""
+            self._running = True
+            self._stop_event.clear()
+
+            self._thread = threading.Thread(
+                target=self._relay_loop,
+                name="tsundere-uplink-relay",
+                daemon=True,
+            )
+            self._thread.start()
+
+        return {"ok": True, **self.get_status()}
+
+    def stop(self) -> Dict[str, Any]:
+        """Останавливает фоновый поток ретрансляции."""
+        self._stop_event.set()
+        worker: Optional[threading.Thread] = None
+        with self._lock:
+            self._running = False
+            worker = self._thread
+            self._thread = None
+
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=2.5)
+
+        with self._lock:
+            self._connected = False
+            self._drone_connected = False
+            self._push_fps = 0.0
+
+        return {"ok": True, **self.get_status()}
+
+    def get_status(self) -> Dict[str, Any]:
+        """Возвращает текущее состояние ретранслятора для Web UI / CLI мониторинга."""
+        with self._lock:
+            return {
+                "running": self._running,
+                "server_url": self._server_url,
+                "drone_host": self._drone_host,
+                "drone_port": self._drone_port,
+                "connected": self._connected,
+                "drone_connected": self._drone_connected,
+                "push_fps": self._push_fps,
+                "frames_sent": self._frames_sent,
+                "commands_executed": self._commands_executed,
+                "last_error": self._last_error,
+                "last_push_ts": self._last_push_ts,
+                "latency_ms": self._latency_ms,
+            }
+
+    # ------------------------------------------------------------------ Drone HTTP helpers
+    def _drone_base_url(self) -> str:
+        return f"http://{self._drone_host}:{self._drone_port}"
+
+    def _fetch_drone_status(self, timeout: float = 1.2) -> Tuple[Optional[Dict[str, Any]], bool, str]:
+        """
+        Опрашивает GET /status бортового агента.
+        Возвращает (status_dict, tcp_reachable, err_msg).
+        """
+        url = f"{self._drone_base_url()}/status"
+        req = Request(url, headers={"Accept": "application/json"}, method="GET")
+        try:
+            with DRONE_OPENER.open(req, timeout=timeout) as resp:
+                raw = resp.read()
+                data = json.loads(raw.decode("utf-8")) if raw else {}
+                return (data if isinstance(data, dict) else {"raw": data}), True, ""
+        except HTTPError as exc:
+            # HTTP-ответ получен -> TCP порт агента жив
+            return None, True, f"HTTP {exc.code} on /status"
+        except Exception as exc:
+            return None, False, str(exc)
+
+    def _fetch_drone_jpeg(self, path: str, timeout: float = 1.2) -> Tuple[Optional[bytes], int]:
+        """
+        Забирает JPEG-кадр с бортового агента.
+        Возвращает (jpeg_bytes | None, http_status_or_0).
+        """
+        url = f"{self._drone_base_url()}{path}"
+        req = Request(url, headers={"Accept": "image/jpeg,*/*"}, method="GET")
+        try:
+            with DRONE_OPENER.open(req, timeout=timeout) as resp:
+                data = resp.read()
+                return (data if data else None), getattr(resp, "status", 200)
+        except HTTPError as exc:
+            return None, int(exc.code)
+        except Exception:
+            return None, 0
+
+    def _fetch_dual_cameras(self) -> Tuple[Optional[bytes], Optional[bytes]]:
+        """
+        Забирает кадры MAIN (/snapshot/main.jpg с фоллбэком на /snapshot.jpg)
+        и OPT (/snapshot/opt.jpg, опционально; 404/503 игнорируются).
+        """
+        main_jpg, code = self._fetch_drone_jpeg("/snapshot/main.jpg", timeout=1.2)
+        if main_jpg is None and code in (404, 405, 501):
+            main_jpg, _ = self._fetch_drone_jpeg("/snapshot.jpg", timeout=1.2)
+
+        opt_jpg, _ = self._fetch_drone_jpeg("/snapshot/opt.jpg", timeout=0.9)
+        return main_jpg, opt_jpg
+
+    def _execute_drone_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+        """Исполняет одну команду от удалённого сервера на бортовом агенте дрона."""
+        cmd_id = str(cmd.get("id", ""))
+        method = str(cmd.get("method", "POST")).upper().strip() or "POST"
+        raw_path = str(cmd.get("path", "")).strip()
+        payload = cmd.get("payload")
+        timeout = max(1.0, min(20.0, float(cmd.get("timeout", 6.0))))
+
+        if not raw_path or "://" in raw_path or "\r" in raw_path or "\n" in raw_path:
+            return {
+                "id": cmd_id,
+                "ok": False,
+                "error": f"Недопустимый путь команды: {raw_path!r}",
+                "response": None,
+            }
+
+        path = raw_path if raw_path.startswith("/") else f"/{raw_path}"
+        url = f"{self._drone_base_url()}{path}"
+        headers = {"Accept": "application/json"}
+        body_bytes: Optional[bytes] = None
+        if method not in ("GET", "HEAD"):
+            body_bytes = json.dumps(payload if payload is not None else {}, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+
+        req = Request(url, data=body_bytes, headers=headers, method=method)
+        try:
+            with DRONE_OPENER.open(req, timeout=timeout) as resp:
+                raw_resp = resp.read().decode("utf-8", errors="replace")
+                parsed_resp: Any
+                try:
+                    parsed_resp = json.loads(raw_resp) if raw_resp else {"ok": True}
+                except json.JSONDecodeError:
+                    parsed_resp = {"raw": raw_resp}
+                ok_flag = bool(parsed_resp.get("ok", True)) if isinstance(parsed_resp, dict) else True
+                return {
+                    "id": cmd_id,
+                    "ok": ok_flag,
+                    "status_code": getattr(resp, "status", 200),
+                    "response": parsed_resp,
+                }
+        except HTTPError as exc:
+            err_text = ""
+            try:
+                err_text = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            parsed_err: Any = err_text
+            try:
+                parsed_err = json.loads(err_text) if err_text else {"error": f"HTTP {exc.code}"}
+            except json.JSONDecodeError:
+                parsed_err = {"error": err_text or f"HTTP {exc.code}"}
+            return {
+                "id": cmd_id,
+                "ok": False,
+                "status_code": int(exc.code),
+                "error": f"HTTP {exc.code}",
+                "response": parsed_err,
+            }
+        except Exception as exc:
+            return {
+                "id": cmd_id,
+                "ok": False,
+                "error": str(exc),
+                "response": None,
+            }
+
+    # ------------------------------------------------------------------ Remote server push
+    def _push_to_server(self, payload: Dict[str, Any], timeout: float = 4.5) -> Dict[str, Any]:
+        """Отправляет пакет телеметрии и кадров на {server_url}/api/relay/push через системный интернет."""
+        push_url = f"{self._server_url}/api/relay/push"
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+            "User-Agent": "TechTsundere-UplinkRelay/1.0",
+        }
+        if self._token:
+            headers["X-Relay-Token"] = self._token
+
+        req = Request(push_url, data=body, headers=headers, method="POST")
+        open_kwargs: Dict[str, Any] = {"timeout": timeout}
+        if push_url.startswith("https://"):
+            open_kwargs["context"] = SSL_CONTEXT
+
+        with urlopen(req, **open_kwargs) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            if not raw:
+                return {"ok": True, "commands": []}
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {"ok": True, "commands": []}
+
+    # ------------------------------------------------------------------ Main background loop
+    def _relay_loop(self) -> None:
+        pushes_in_window = 0
+        t_fps_window = time.monotonic()
+
+        while not self._stop_event.is_set():
+            tick_t0 = time.monotonic()
+            target_period = 1.0 / max(1.0, self._target_hz)
+
+            # 1. Читаем телеметрию и кадры MAIN + OPT с борта (10.42.0.1:8866)
+            drone_status, drone_reachable, drone_err = self._fetch_drone_status(timeout=1.2)
+            main_jpg: Optional[bytes] = None
+            opt_jpg: Optional[bytes] = None
+            if drone_reachable:
+                main_jpg, opt_jpg = self._fetch_dual_cameras()
+
+            main_b64 = base64.b64encode(main_jpg).decode("ascii") if main_jpg else None
+            opt_b64 = base64.b64encode(opt_jpg).decode("ascii") if opt_jpg else None
+
+            with self._cmd_lock:
+                batch_results = list(self._pending_results)
+                batch_count = len(batch_results)
+
+            payload: Dict[str, Any] = {
+                "token": self._token,
+                "drone_host": self._drone_host,
+                "drone_port": self._drone_port,
+                "timestamp": time.time(),
+                "status": drone_status,
+                "main_b64": main_b64,
+                "opt_b64": opt_b64,
+                "cmd_results": batch_results,
+            }
+
+            # 2. Пушим пакет на удалённый публичный сервер и забираем очередь команд
+            executed_now = 0
+            push_t0 = time.perf_counter()
+            try:
+                resp_data = self._push_to_server(payload, timeout=4.5)
+                rtt_ms = round((time.perf_counter() - push_t0) * 1000.0, 1)
+
+                # Удаляем подтверждённые результаты команд только после успешного POST
+                if batch_count > 0:
+                    with self._cmd_lock:
+                        del self._pending_results[:batch_count]
+
+                pushes_in_window += 1
+                now_mono = time.monotonic()
+                window_dt = now_mono - t_fps_window
+
+                with self._lock:
+                    self._connected = True
+                    self._drone_connected = bool(drone_status is not None)
+                    self._last_push_ts = time.time()
+                    self._latency_ms = rtt_ms
+                    if main_b64 is not None or opt_b64 is not None:
+                        self._frames_sent += 1
+                    if window_dt >= 1.2:
+                        self._push_fps = round(pushes_in_window / window_dt, 1)
+                        pushes_in_window = 0
+                        t_fps_window = now_mono
+                    elif self._push_fps == 0.0 and pushes_in_window >= 2 and window_dt >= 0.12:
+                        self._push_fps = round(pushes_in_window / window_dt, 1)
+                    self._last_error = (
+                        ""
+                        if drone_reachable
+                        else f"Ожидание бортового агента {self._drone_host}:{self._drone_port} ({drone_err})"
+                    )
+
+                # 3. Выполняем входящие команды от удалённых операторов
+                commands = resp_data.get("commands") if isinstance(resp_data, dict) else None
+                if isinstance(commands, list) and commands:
+                    new_results: List[Dict[str, Any]] = []
+                    for cmd in commands:
+                        if not isinstance(cmd, dict):
+                            continue
+                        res = self._execute_drone_command(cmd)
+                        new_results.append(res)
+                        executed_now += 1
+                    if new_results:
+                        with self._cmd_lock:
+                            self._pending_results.extend(new_results)
+                            # Защита от бесконечного роста буфера при долгом обрыве связи
+                            if len(self._pending_results) > 100:
+                                self._pending_results = self._pending_results[-100:]
+                        with self._lock:
+                            self._commands_executed += executed_now
+
+            except HTTPError as exc:
+                err_detail = f"Server HTTP {exc.code}"
+                try:
+                    body_txt = exc.read().decode("utf-8", errors="replace").strip()
+                    if body_txt:
+                        err_detail = f"{err_detail}: {body_txt[:160]}"
+                except Exception:
+                    pass
+                with self._lock:
+                    self._connected = False
+                    self._drone_connected = bool(drone_status is not None)
+                    self._push_fps = 0.0
+                    self._last_error = err_detail
+                pushes_in_window = 0
+                t_fps_window = time.monotonic()
+                self._stop_event.wait(timeout=0.8)
+                continue
+
+            except (URLError, TimeoutError, OSError, ValueError) as exc:
+                with self._lock:
+                    self._connected = False
+                    self._drone_connected = bool(drone_status is not None)
+                    self._push_fps = 0.0
+                    self._last_error = f"Ошибка связи с сервером: {exc}"
+                pushes_in_window = 0
+                t_fps_window = time.monotonic()
+                self._stop_event.wait(timeout=0.8)
+                continue
+
+            # 4. Если только что выполнили команды — сразу отправляем ответ на следующем тике без паузы!
+            if executed_now > 0:
+                continue
+
+            elapsed = time.monotonic() - tick_t0
+            sleep_s = max(0.005, target_period - elapsed)
+            self._stop_event.wait(timeout=sleep_s)
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Полевой Uplink-ретранслятор Геоскан Пионер Мини 2 (MAIN + OPT видео, телеметрия "
+            "и двунаправленные команды полёта/подвеса) -> удалённый публичный сервер."
+        )
+    )
+    parser.add_argument(
+        "--server",
+        "-s",
+        default=os.environ.get("TSUNDERE_SERVER", "http://miwifi-rd04-srv.tail9832cb.ts.net:8080"),
+        help="URL удалённого сервера (например, https://miwifi-rd04-srv.tail9832cb.ts.net или http://100.74.154.125:8080)",
+    )
+    parser.add_argument(
+        "--drone-host",
+        default=os.environ.get("DRONE_HOST", "10.42.0.1"),
+        help="IP бортового агента Пионер Мини 2 (по умолчанию: 10.42.0.1)",
+    )
+    parser.add_argument(
+        "--drone-port",
+        type=int,
+        default=int(os.environ.get("DRONE_PORT", "8866")),
+        help="HTTP-порт бортового агента drone_agent.py (по умолчанию: 8866)",
+    )
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("RELAY_TOKEN", ""),
+        help="Опциональный токен авторизации ретранслятора (или переменная окружения RELAY_TOKEN)",
+    )
+    parser.add_argument(
+        "--hz",
+        type=float,
+        default=10.0,
+        help="Целевая частота отправки кадров и телеметрии, Гц (по умолчанию: 10.0)",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Не выводить периодическую строку статуса в консоль",
+    )
+    return parser
+
+
+def main() -> int:
+    args = _build_arg_parser().parse_args()
+    client = UplinkRelayClient(default_hz=args.hz)
+
+    stop_requested = threading.Event()
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        print(f"\n[uplink_relay] Получен сигнал {signum}, останавливаю ретранслятор...", flush=True)
+        stop_requested.set()
+
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+
+    res = client.start(
+        server_url=args.server,
+        drone_host=args.drone_host,
+        drone_port=args.drone_port,
+        token=args.token,
+        hz=args.hz,
+    )
+    if not res.get("ok"):
+        print(f"[uplink_relay] Ошибка запуска: {res.get('error')}", file=sys.stderr)
+        return 1
+
+    print(
+        f"[uplink_relay] Запущен мост: дрон http://{args.drone_host}:{args.drone_port} "
+        f"<--> сервер {res['server_url']} ({args.hz:.1f} Гц). Нажмите Ctrl+C для выхода.",
+        flush=True,
+    )
+
+    try:
+        while not stop_requested.wait(timeout=2.0):
+            if args.quiet:
+                continue
+            st = client.get_status()
+            srv_badge = "ONLINE" if st["connected"] else "OFFLINE"
+            drn_badge = "DRONE_OK" if st["drone_connected"] else "NO_DRONE"
+            err_part = f" | note: {st['last_error']}" if st["last_error"] else ""
+            print(
+                f"[uplink_relay] Server={srv_badge} | Drone={drn_badge} | "
+                f"FPS={st['push_fps']:.1f} | Frames={st['frames_sent']} | "
+                f"Cmds={st['commands_executed']} | RTT={st['latency_ms']:.0f}ms{err_part}",
+                flush=True,
+            )
+    finally:
+        client.stop()
+        print("[uplink_relay] Ретранслятор остановлен.", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
