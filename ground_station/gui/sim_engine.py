@@ -267,7 +267,7 @@ class PioneerSimulator:
             clean.append({"name": str(z.get("name", "Зона")), "fwd": max(-0.6, min(0.6, fwd)), "right": max(-0.6, min(0.6, right))})
 
         alt = max(0.85, min(2.0, float(altitude_m)))
-        hover = max(0.8, min(5.0, float(hover_s)))
+        hover = max(0.8, min(6.0, float(hover_s)))
         self.set_gimbal(gimbal_deg)
 
         with self._lock:

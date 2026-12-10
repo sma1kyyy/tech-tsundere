@@ -1,245 +1,362 @@
-import { Scene } from './scene.js';
+import { sceneController } from './scene.js';
+import { store, Api } from './api.js';
+import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
+import { PANEL_ORDER, getWindowSpec } from './panels.js';
 
-/* ============================================================
-   Цундере · слой интерфейса «Пионер Мини 2».
-   Один экран: квадрокоптер садится, после посадки доступен
-   единственный переключатель двигателей. Телеметрия, карта и
-   реальный борт — будущие модули, они подключаются через Device.
-   ============================================================ */
+/* ============================================================================
+   TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR
+   - Zero-UI Entry until two-stage soft-landing touchdown completes
+   - Diegetic 3D->2D 1px SVG leader lines & multi-window floating HUD OS
+   - Quick-Switch Dock (Hotkeys 1..6, 0 overview, Esc immediate soft landing)
+   - Scroll-driven CAD exploded view synced with Editorial Engineering Showcase
+   ============================================================================ */
 
-const $ = (s) => document.querySelector(s);
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-/* ------------------------------------------------------------
-   Device — единственная точка управления устройством.
-   mode: 'sim' — визуальная симуляция (текущий этап).
+let leaderOverlay = null;
+let windowManager = null;
+let lastToastIds = new Set();
 
-   ТОЧКА ПОДКЛЮЧЕНИЯ реального адаптера: заменить тело setPower()
-   на запрос к боту (например, POST /api/drone/led) и получать
-   фактическое состояние из телеметрии. Сигнатуры setPower(on)
-   и onChange(fn) при этом не меняются — слой интерфейса
-   переписывать не придётся.
-   ------------------------------------------------------------ */
-const Device = {
-  mode: 'sim',
-  power: false,          // целевое состояние (desired), а не «текущее»
-  listeners: [],
-  setPower(on) {
-    const next = !!on;
-    // Повторный вызов с тем же значением ничего не делает:
-    // сцена сама сглаживает обороты, гонок и таймеров здесь нет.
-    if (next === this.power) return this.power;
-    this.power = next;
-    Scene.setPower(next);
-    for (const fn of this.listeners) fn(next);
-    return next;
-  },
-  onChange(fn) { this.listeners.push(fn); }
-};
+function openOrFocusNode(hotspotId) {
+  if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
+  sceneController.focusHotspot(hotspotId);
 
-const powerBtn = $('#power');
-const powerText = $('#powerText');
-const tip = $('#tip');
-const hint = $('#hint');
-const live = $('#live');
-const canvas = $('#scene');
-
-let landed = false; // управление доступно только после посадки
-
-/* ------------------------------------------------------------
-   Подсказка. Показывается при наведении, при фокусе с клавиатуры
-   и по тапу; на тач-устройствах сама исчезает через несколько
-   секунд. Причины показа храним по отдельности, чтобы наведение
-   и фокус не гасили друг друга.
-   ------------------------------------------------------------ */
-const coarse = window.matchMedia('(hover: none), (pointer: coarse)');
-const TIP_LIFE = 3200;    // авто-скрытие после тапа, мс
-const FOCUS_LIFE = 6000;  // страховка от «залипания» при фокусе, мс
-const reasons = new Set();
-let tipTimer = 0;
-let focusTimer = 0;
-let lastTap = 0;
-
-function tipCopy() {
-  return Device.power
-    ? 'Выключить двигатели — винты плавно замедлятся.'
-    : 'Включить двигатели — винты раскрутятся, дрон останется на площадке.';
-}
-
-function applyTip() {
-  tip.classList.toggle('on', reasons.size > 0);
-  tip.textContent = tipCopy();
-}
-
-function showTip(reason) {
-  reasons.add(reason);
-  applyTip();
-}
-
-function hideTip(reason) {
-  reasons.delete(reason);
-  applyTip();
-}
-
-function autoHideTip() {
-  clearTimeout(tipTimer);
-  tipTimer = setTimeout(() => {
-    reasons.delete('tap');
-    reasons.delete('focus');
-    applyTip();
-  }, TIP_LIFE);
-}
-
-// Страховка от «залипания» при клавиатурном фокусе.
-function autoHideFocus() {
-  clearTimeout(focusTimer);
-  focusTimer = setTimeout(() => {
-    reasons.delete('focus');
-    applyTip();
-  }, FOCUS_LIFE);
-}
-
-powerBtn.addEventListener('mouseenter', () => {
-  // после тапа браузер эмулирует мышь — не даём подсказке «залипнуть»
-  if (Date.now() - lastTap < 1500) return;
-  showTip('hover');
-});
-
-powerBtn.addEventListener('mouseleave', () => hideTip('hover'));
-
-powerBtn.addEventListener('focus', (e) => {
-  // Подсказка по фокусу — только для клавиатуры: фокус от мыши или тапа
-  // не должен оставлять подсказку висеть на экране.
-  if (e.target.matches && !e.target.matches(':focus-visible')) return;
-  showTip('focus');
-  autoHideFocus();
-});
-
-powerBtn.addEventListener('blur', () => {
-  clearTimeout(focusTimer);
-  hideTip('focus');
-});
-
-powerBtn.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'touch' || coarse.matches) {
-    lastTap = Date.now();
-    showTip('tap');
-    hideTip('focus');
-    autoHideTip();
+  if (windowManager.isOpen(hotspotId)) {
+    windowManager.focusWindow(hotspotId);
+  } else {
+    const spec = getWindowSpec(hotspotId, { sceneController });
+    if (spec) {
+      windowManager.openWindow(hotspotId, spec);
+      windowManager.updateAll(store.state);
+    }
   }
-});
-
-/* ------------------------------------------------------------
-   Переключатель. Состояние целевое: каждый клик меняет цель
-   ровно один раз, поэтому серия быстрых нажатий не ломает
-   анимацию и не оставляет элемент в промежуточном состоянии.
-   ------------------------------------------------------------ */
-
-function renderPower(on) {
-  powerBtn.classList.toggle('on', on);
-  powerBtn.setAttribute('aria-checked', on ? 'true' : 'false');
-  powerText.textContent = on ? 'ON' : 'OFF';
-  powerText.classList.toggle('on', on);
-  applyTip(); // текст подсказки всегда описывает следующее действие
+  syncQuickDockActive();
 }
 
-function announce(on) {
-  live.textContent = on
-    ? 'Двигатели включены, винты раскручиваются.'
-    : 'Двигатели выключены, винты останавливаются.';
+function toggleNodeFromDock(hotspotId) {
+  if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
+  if (windowManager.isOpen(hotspotId) && sceneController.focusedHotspot === hotspotId) {
+    windowManager.closeWindow(hotspotId);
+    const remaining = windowManager.getOpenIds();
+    sceneController.focusHotspot(remaining.length ? remaining[remaining.length - 1] : null);
+  } else {
+    openOrFocusNode(hotspotId);
+  }
+  syncQuickDockActive();
 }
 
-function togglePower() {
-  if (!landed) return;
-  Device.setPower(!Device.power);
+function syncQuickDockActive() {
+  const openIds = new Set(windowManager ? windowManager.getOpenIds() : []);
+  const focused = sceneController.focusedHotspot;
+  for (const btn of $$('.qd-item[data-hotspot]')) {
+    const id = btn.getAttribute('data-hotspot');
+    btn.classList.toggle('is-active', openIds.has(id) || focused === id);
+  }
 }
 
-powerBtn.addEventListener('click', togglePower);
+function updateTopTelemetryBar(st) {
+  const d = st.drone || null;
+  const v = st.vision || null;
+  const mode = String(st.mode || 'offline').toLowerCase();
+  const isSim = Boolean(st.simEnabled || mode === 'simulator');
+  const isRelay = Boolean(st.relayActive || mode === 'relay');
+  const hasTele = Boolean(d && d.fly_state);
 
-window.addEventListener('keydown', (e) => {
-  if (e.key !== ' ' && e.key !== 'Enter' && e.code !== 'Space') return;
-  const target = e.target;
-  // фокус на самой кнопке: сработает нативный click, перехватывать не нужно
-  const isNode = typeof Node !== 'undefined' && target instanceof Node;
-  if (target === powerBtn || (isNode && powerBtn.contains(target))) return;
-  // не перехватываем клавиши у других интерактивных элементов
-  if (isNode && target.closest && target.closest('a, button, input, select, textarea, [contenteditable]')) return;
-  e.preventDefault(); // пробел не должен прокручивать страницу
-  togglePower();
-});
+  const pulseEl = $('#tbPulse');
+  const modeEl = $('#tbMode');
+  if (modeEl) {
+    if (isSim) {
+      modeEl.textContent = '3D SIMULATOR';
+      modeEl.className = 'tb-v tone-cyan';
+      if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
+    } else if (isRelay && hasTele) {
+      modeEl.textContent = 'CLOUD RELAY';
+      modeEl.className = 'tb-v tone-cyan';
+      if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
+    } else if (hasTele) {
+      modeEl.textContent = `DIRECT ${st.host || '10.42.0.1'}`;
+      modeEl.className = 'tb-v tone-ok';
+      if (pulseEl) pulseEl.className = 'tb-pulse';
+    } else {
+      modeEl.textContent = isRelay ? 'RELAY STANDBY' : 'STANDBY';
+      modeEl.className = 'tb-v tone-warn';
+      if (pulseEl) pulseEl.className = 'tb-pulse is-warn';
+    }
+  }
 
-/* ---- подпись «Потяните, чтобы рассмотреть» ---- */
+  const battEl = $('#tbBattery');
+  if (battEl) {
+    const bv = d && typeof d.battery_v === 'number' ? d.battery_v : null;
+    if (bv !== null && bv > 0) {
+      const bt = d.battery_temp_c != null ? ` · ${Math.round(d.battery_temp_c)}°C` : '';
+      battEl.textContent = `${bv.toFixed(2)} В${bt}`;
+      battEl.className = `tb-v ${bv < 7.42 ? 'tone-err' : (bv < 7.6 ? 'tone-warn' : 'tone-ok')}`;
+    } else {
+      battEl.textContent = '--.-- В';
+      battEl.className = 'tb-v';
+    }
+  }
 
-let hintDone = false;
+  const navEl = $('#tbNav');
+  if (navEl) {
+    const sys = d && d.nav_system ? String(d.nav_system).toUpperCase() : 'OPT';
+    const raw = d && d.nav_status ? String(d.nav_status).toUpperCase() : '--';
+    navEl.textContent = `${sys}: ${raw}`;
+    navEl.className = `tb-v ${raw === 'OK' ? 'tone-ok' : (raw === '--' ? '' : 'tone-warn')}`;
+  }
 
-function dropHint() {
-  if (hintDone) return;
-  hintDone = true;
-  hint.classList.add('gone');
+  const altEl = $('#tbAlt');
+  if (altEl) {
+    const dist = d && typeof d.dist_m === 'number'
+      ? d.dist_m
+      : (d && Array.isArray(d.position) ? Number(d.position[2]) : null);
+    const fs = d && d.fly_state ? String(d.fly_state) : 'ON_LAND';
+    altEl.textContent = dist !== null && Number.isFinite(dist)
+      ? `${dist.toFixed(2)} М · ${fs}`
+      : `0.00 М · ${fs}`;
+  }
+
+  const yoloEl = $('#tbYolo');
+  if (yoloEl) {
+    if (v && v.yolo_enabled !== false) {
+      const wName = String(v.yolo_weights || 'yolo26x').split('/').pop().replace('_int8_openvino_model', ' INT8');
+      const ms = Number(v.yolo_ms || 0);
+      const fps = Number(v.vision_fps || v.opt_fps || v.main_fps || 0);
+      yoloEl.textContent = `${wName} · ${fps.toFixed(1)} FPS${ms > 0 ? ` · ${Math.round(ms)} МС` : ''}`;
+      yoloEl.className = 'tb-v tone-cyan';
+    } else {
+      yoloEl.textContent = 'YOLO OFF';
+      yoloEl.className = 'tb-v';
+    }
+  }
+
+  const simBtn = $('#btnToggleSimQuick');
+  if (simBtn) {
+    simBtn.classList.toggle('is-active', isSim);
+  }
+
+  const syncBtn = $('#btnSync3D');
+  if (syncBtn) {
+    syncBtn.classList.toggle('is-active', Boolean(st.liveSync3D));
+  }
 }
 
-canvas.addEventListener('pointerdown', dropHint, { once: true });
-canvas.addEventListener('pointermove', (e) => { if (e.buttons) dropHint(); });
-setTimeout(dropHint, 10000);
-
-/* ---- запуск ---- */
-
-function fail(msg) {
-  const loader = $('#loader');
-  if (!loader) return;
-  loader.innerHTML = '<span class="loader-note"></span>';
-  loader.firstElementChild.textContent = msg;
-}
-
-function init() {
-  let firstFrame = false;
-
-  try {
-    Scene.init(canvas);
-    if (/(^|[?&])skip=1/.test(location.search)) Scene.skipLanding();
-    else Scene.playLanding();
-  } catch (err) {
-    fail('Сцена не загрузилась');
-    console.error(err);
+function renderToasts(st) {
+  const stack = $('#toast-stack');
+  if (!stack || !Array.isArray(st.toasts)) return;
+  const activeIds = new Set(st.toasts.map((t) => t.id));
+  if (
+    activeIds.size === lastToastIds.size &&
+    Array.from(activeIds).every((id) => lastToastIds.has(id))
+  ) {
     return;
   }
+  lastToastIds = activeIds;
+  stack.innerHTML = st.toasts
+    .slice(-4)
+    .map((t) => `<div class="toast-item tone-${t.level || 'info'}">${String(t.msg || '')}</div>`)
+    .join('');
+}
 
-  // Отладочный доступ к сцене: открывается только по ?debug=1
-  if (/(^|[?&])debug=1/.test(location.search)) window.__scene = Scene;
-
-  Device.onChange((on) => { renderPower(on); announce(on); });
-  renderPower(false);
-
-  const loop = () => {
-    const dt = Math.min(0.05, Scene.clock.getDelta());
-    Scene.render(dt);
-    if (!firstFrame) {
-      firstFrame = true;
-      maybeReady();
+function bindScrollChoreography() {
+  const updateScroll = () => {
+    const vh = Math.max(1, window.innerHeight);
+    const y = window.scrollY || window.pageYOffset || 0;
+    // Start exploding smoothly as Editorial Showcase enters viewport
+    const explode = Math.max(0, Math.min(1, (y - vh * 0.12) / (vh * 1.35)));
+    sceneController.setScrollExplode(explode);
+    document.body.classList.toggle('is-scrolled-deep', y > vh * 0.32);
+    if (leaderOverlay) {
+      leaderOverlay.setVisible(sceneController.landed && y <= vh * 0.32);
     }
-    if (!landed && Scene.landingDone) {
-      landed = true;
-      document.body.classList.add('landed');
-    }
-    requestAnimationFrame(loop);
   };
-  loop();
+  window.addEventListener('scroll', updateScroll, { passive: true });
+  updateScroll();
+}
 
-  // Загрузчик прячем, когда сцена уже отрисована и шрифты готовы:
-  // так подписи не «мигают» после исчезновения полосы.
-  const fontsReady = document.fonts && document.fonts.ready
-    ? document.fonts.ready
-    : Promise.resolve();
+function bindGlobalControls() {
+  // Quick-Switch Dock buttons
+  for (const btn of $$('.qd-item[data-hotspot]')) {
+    const id = btn.getAttribute('data-hotspot');
+    btn.addEventListener('mouseenter', () => sceneController.setHoveredHotspot(id));
+    btn.addEventListener('mouseleave', () => sceneController.setHoveredHotspot(null));
+    btn.addEventListener('click', () => {
+      if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
+      toggleNodeFromDock(id);
+    });
+  }
 
-  Promise.race([fontsReady, delay(1500)]).then(() => {
-    if (firstFrame) document.body.classList.add('ready');
-    else maybeReady();
+  const resetBtn = $('#btnResetCamera');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
+      windowManager.closeAll();
+      sceneController.focusHotspot(null);
+      syncQuickDockActive();
+    });
+  }
+
+  // Top Bar Quick Simulator Toggle
+  const simBtn = $('#btnToggleSimQuick');
+  if (simBtn) {
+    simBtn.addEventListener('click', async () => {
+      const next = !store.state.simEnabled;
+      simBtn.disabled = true;
+      try {
+        const res = await Api.toggleSim(next);
+        if (res && res.ok !== false) {
+          Api.refreshAllStreams();
+          await store.refreshState();
+          store.toast(next ? '3D-Симулятор двух камер активирован' : '3D-Симулятор выключен', 'ok');
+        }
+      } finally {
+        simBtn.disabled = false;
+      }
+    });
+  }
+
+  // Live 3D Telemetry Sync Toggle
+  const syncBtn = $('#btnSync3D');
+  if (syncBtn) {
+    syncBtn.addEventListener('click', () => {
+      const next = !store.state.liveSync3D;
+      store.patch({ liveSync3D: next });
+      sceneController.setLiveSync(next);
+      store.toast(next ? 'Синхронизация 3D-дрона с телеметрией включена' : 'Синхронизация 3D-дрона отключена', 'info');
+    });
+  }
+
+  // Replay Two-Stage Soft Landing
+  const replayBtn = $('#btnReplayLanding');
+  if (replayBtn) {
+    replayBtn.addEventListener('click', () => {
+      if (window.scrollY > 20) window.scrollTo({ top: 0, behavior: 'smooth' });
+      document.body.classList.remove('is-landed');
+      if (leaderOverlay) leaderOverlay.setVisible(false);
+      sceneController.replayLanding();
+    });
+  }
+
+  // Emergency Two-Stage Soft Landing (never disarms in air!)
+  const landBtn = $('#btnEmergencySoftLand');
+  if (landBtn) {
+    landBtn.addEventListener('click', async () => {
+      store.toast('Команда двухступенчатой мягкой посадки отправлена', 'warn');
+      await Api.stopMission();
+      await store.refreshState();
+    });
+  }
+
+  const backBtn = $('#btnBackToStage');
+  if (backBtn) {
+    backBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+
+  // Keyboard shortcuts: 1..6 nodes, 0 overview, Esc immediate soft landing
+  window.addEventListener('keydown', async (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      store.toast('ESC: Двухступенчатая мягкая посадка', 'warn');
+      await Api.stopMission();
+      await store.refreshState();
+      return;
+    }
+
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) {
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (e.key >= '1' && e.key <= '6') {
+      const idx = Number(e.key) - 1;
+      const nodeId = PANEL_ORDER[idx];
+      if (nodeId) {
+        e.preventDefault();
+        if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
+        openOrFocusNode(nodeId);
+      }
+    } else if (e.key === '0') {
+      e.preventDefault();
+      windowManager.closeAll();
+      sceneController.focusHotspot(null);
+      syncQuickDockActive();
+    }
   });
 }
 
-function maybeReady() {
-  if (document.body.classList.contains('ready')) return;
-  document.body.classList.add('ready');
+function bootstrap() {
+  const canvasEl = $('#webgl-canvas');
+  const svgEl = $('#leader-svg');
+  const badgesEl = $('#hotspot-badges');
+  const windowsEl = $('#hud-windows');
+
+  leaderOverlay = new LeaderOverlay(svgEl, badgesEl, {
+    onHoverNode: (id) => sceneController.setHoveredHotspot(id),
+    onSelectNode: (id) => openOrFocusNode(id),
+  });
+  leaderOverlay.setVisible(false);
+
+  windowManager = new HudWindowManager(windowsEl, {
+    onFocusWindow: (id) => {
+      sceneController.focusHotspot(id);
+      syncQuickDockActive();
+    },
+    onCloseWindow: () => {
+      const openIds = windowManager.getOpenIds();
+      sceneController.focusHotspot(openIds.length ? openIds[openIds.length - 1] : null);
+      syncQuickDockActive();
+    },
+  });
+
+  sceneController.init(canvasEl, {
+    onLanded: () => {
+      document.body.classList.add('is-landed');
+      if ((window.scrollY || 0) <= window.innerHeight * 0.32) {
+        leaderOverlay.setVisible(true);
+      }
+    },
+    onHotspotHover: () => {
+      // LeaderOverlay receives hovered state on next animation frame
+    },
+    onHotspotClick: (id) => {
+      openOrFocusNode(id);
+    },
+    onFrame: (projectedNodes) => {
+      if (leaderOverlay) {
+        leaderOverlay.update(
+          projectedNodes,
+          store.state,
+          windowManager.getOpenIds(),
+          sceneController.hoveredHotspot
+        );
+      }
+    },
+  });
+
+  // If ?skip=1 bypassed landing choreography, reveal HUD immediately
+  if (sceneController.landed) {
+    document.body.classList.add('is-landed');
+    leaderOverlay.setVisible(true);
+  }
+
+  store.subscribe((st) => {
+    updateTopTelemetryBar(st);
+    renderToasts(st);
+    sceneController.syncTelemetry(st);
+    windowManager.updateAll(st);
+  });
+
+  bindGlobalControls();
+  bindScrollChoreography();
+
+  store.startPolling(950);
+  store.refreshWifi(false);
+  store.refreshRuns();
 }
 
-init();
+bootstrap();

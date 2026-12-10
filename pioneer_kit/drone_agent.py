@@ -1234,6 +1234,7 @@ class DroneAgent:
             self._shock_event.clear()
             self._force_immediate_land.clear()
             self._manual_nudge_event.clear()
+            self._obstacle_brake_event.clear()
             self.last_error = ""
             self.home = None
             self.cage_center = None
@@ -1450,6 +1451,7 @@ class DroneAgent:
             self.yaw0 = plan["yaw0_deg"]
             self._last_manual_cmd_ts = time.monotonic()
             self._manual_nudge_event.set()
+            self._obstacle_brake_event.clear()
 
             res = self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=2)
             if res is False:
@@ -1481,14 +1483,18 @@ class DroneAgent:
 
     def trigger_obstacle_brake(self, reason: str = "Препятствие/сетка по камере MAIN") -> Dict[str, Any]:
         """Экстренное торможение в текущей точке без отключения моторов при обнаружении сетки/препятствия спереди."""
+        reason = str(reason or "Препятствие/сетка по камере MAIN")
         self._obstacle_brake_event.set()
+        self._last_manual_cmd_ts = time.monotonic()
         st = enum_name(self.drone.get_fly_state())
         if st == "IN_SKY":
             pos = finite_tuple(self.drone.get_local_position_lps(), 3)
             if pos is not None:
                 self.drone.go_to_local_point(pos[0], pos[1], pos[2], yaw=self.yaw0, time=1)
-            self.log(f"⚠ ТОРМОЖЕНИЕ ПО КАМЕРЕ MAIN: {reason}")
-        return {"ok": True, "fly_state": st, "reason": reason}
+            self.log(f"🛑 ТОРМОЖЕНИЕ ПО КАМЕРЕ MAIN: {reason}")
+            if not self.mission_active and not self.manual_hover_active and not self._landing_active:
+                self._start_external_hover_watchdog()
+        return {"ok": True, "braked": True, "fly_state": st, "reason": reason}
 
     def start_mission(
         self,
@@ -1581,6 +1587,8 @@ class DroneAgent:
         3) Летит вперёд по курсу с контролем геофенсинга и сигнала торможения от камеры MAIN.
         """
         cur = self._check_safe(airborne=True)
+        if self._obstacle_brake_event.is_set():
+            return
 
         # 1. Выход на рабочую высоту на месте перед горизонтальным движением
         dz_only = abs(cur[2] - tz)
@@ -1591,11 +1599,18 @@ class DroneAgent:
             t_c0 = time.monotonic()
             while time.monotonic() < t_c0 + climb_s + 1.8:
                 p = self._check_safe(airborne=True)
+                if self._obstacle_brake_event.is_set():
+                    self.drone.go_to_local_point(p[0], p[1], p[2], yaw=self.yaw0, time=1)
+                    self.log(f"Остановка набора высоты перед [{label}] по сигналу торможения камеры MAIN.")
+                    return
                 if time.monotonic() >= t_c0 + climb_s * 0.7 and abs(p[2] - tz) <= 0.14:
                     break
                 time.sleep(0.10)
             cur = self._check_safe(airborne=True)
             horiz_dist = math.hypot(tx - cur[0], ty - cur[1])
+
+        if self._obstacle_brake_event.is_set():
+            return
 
         # 2. Разворот на месте носом (передней камерой MAIN) строго на целевую точку
         if nose_first and horiz_dist >= 0.08:
@@ -1614,16 +1629,23 @@ class DroneAgent:
                 self.drone.go_to_local_point(cur[0], cur[1], tz, yaw=self.yaw0, time=int(turn_s))
                 t_t0 = time.monotonic()
                 while time.monotonic() < t_t0 + turn_s + 1.8:
-                    self._check_safe(airborne=True)
+                    p_turn = self._check_safe(airborne=True)
                     ry = self.drone.get_local_yaw_lps()
                     cy_now = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                    if self._obstacle_brake_event.is_set():
+                        self.yaw0 = cy_now
+                        self.drone.go_to_local_point(p_turn[0], p_turn[1], p_turn[2], yaw=self.yaw0, time=1)
+                        self.log(f"Остановка разворота к [{label}] по торможению камеры MAIN — точка зафиксирована.")
+                        return
                     if time.monotonic() >= t_t0 + turn_s * 0.65 and abs(angle_diff_deg(self.yaw0, cy_now)) <= 10.0:
                         break
                     time.sleep(0.10)
                 cur = self._check_safe(airborne=True)
 
+        if self._obstacle_brake_event.is_set():
+            return
+
         # 3. Прямой перелёт передом в точку (tx, ty, tz)
-        self._obstacle_brake_event.clear()
         self.mission_stage = stage_name
         dist = math.dist(cur, (tx, ty, tz))
         if dist <= 0.06:
@@ -1640,11 +1662,9 @@ class DroneAgent:
         while time.monotonic() < t_deadline:
             p = self._check_safe(airborne=True)
             if self._obstacle_brake_event.is_set():
-                self._obstacle_brake_event.clear()
                 self.drone.go_to_local_point(p[0], p[1], p[2], yaw=self.yaw0, time=1)
                 self.log(f"Остановка перед сеткой/препятствием на пути к [{label}] — точка зафиксирована безопасно.")
-                time.sleep(0.5)
-                break
+                return
             if time.monotonic() >= t_start + max(1.0, travel_s * 0.7) and math.dist(p, (tx, ty, tz)) <= 0.18:
                 break
             time.sleep(0.10)
@@ -1658,6 +1678,7 @@ class DroneAgent:
         nose_first: bool = True,
     ) -> None:
         took_off = False
+        handed_off_to_hover = False
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         run_dir = OUTBOX / run_id
         frames_meta: List[Dict[str, Any]] = []
@@ -1724,6 +1745,8 @@ class DroneAgent:
             # при nose_first=True дрон всегда разворачивается на месте камерой MAIN (+10°) к цели и летит ТОЛЬКО ПЕРЕДОМ,
             # а нижняя камера OPT (-90°) сканирует пол и мусор под дроном!
             for idx, zone in enumerate(zones, start=1):
+                if self._obstacle_brake_event.is_set():
+                    break
                 fwd = float(zone["fwd"])
                 right = float(zone["right"])
                 zname = str(zone["name"])
@@ -1735,13 +1758,19 @@ class DroneAgent:
                     f"Зона {idx}/{len(zones)} [{zname}] клетка=({fwd:+.2f}, {right:+.2f}) м"
                 )
                 self._turn_and_fly_to(tx, ty, tz, label=zname, stage_name=f"zone_{idx:02d}", nose_first=nose_first)
+                if self._obstacle_brake_event.is_set():
+                    break
 
                 # Зависание и синхронная съёмка с двух камер (MAIN по курсу + OPT -90° пол)
                 self.set_led(0.0, 1.0, 0.3)
                 hover_end = time.monotonic() + hover_s
                 while time.monotonic() < hover_end:
                     self._check_safe(airborne=True)
+                    if self._obstacle_brake_event.is_set():
+                        break
                     time.sleep(0.10)
+                if self._obstacle_brake_event.is_set():
+                    break
 
                 main_jpg = self.get_main_snapshot()
                 opt_jpg = self.get_opt_snapshot()
@@ -1798,17 +1827,39 @@ class DroneAgent:
                     self.log(f"Снимок OPT {opt_fname} в зоне [{zname}] сохранён (MAIN недоступна)")
                 self.zones_done = idx
 
-            # Плавный возврат на исходную точку старта (self.home) ТОЖЕ СТРОГО ПЕРЕДОМ (с разворотом на месте)
-            if math.hypot(sf, sr) < 0.05:
-                ret_label = "Возврат в центр"
+            if self._obstacle_brake_event.is_set():
+                if not self.stop_event.is_set() and not self.emergency.is_set():
+                    self._last_manual_cmd_ts = time.monotonic()
+                    self.mission_active = False
+                    self.set_led(0.0, 1.0, 0.4)
+                    self._start_external_hover_watchdog()
+                    handed_off_to_hover = self.manual_hover_active
+                    self.log(
+                        "Маршрут миссии прерван по торможению камеры MAIN -> переход в manual_hover без автопосадки."
+                    )
             else:
-                ret_label = f"Возврат на старт ({sf:+.2f}, {sr:+.2f})"
-            self.current_zone = ret_label
-            tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.15)
-            self._turn_and_fly_to(tx, ty, tz, label=ret_label, stage_name="return_start", nose_first=nose_first)
+                # Плавный возврат на исходную точку старта (self.home) ТОЖЕ СТРОГО ПЕРЕДОМ (с разворотом на месте)
+                if math.hypot(sf, sr) < 0.05:
+                    ret_label = "Возврат в центр"
+                else:
+                    ret_label = f"Возврат на старт ({sf:+.2f}, {sr:+.2f})"
+                self.current_zone = ret_label
+                tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.15)
+                self._turn_and_fly_to(tx, ty, tz, label=ret_label, stage_name="return_start", nose_first=nose_first)
 
-            self.mission_stage = "complete"
-            self.log("Все зоны облетены! Начинаю двухступенчатую мягкую посадку...")
+                if self._obstacle_brake_event.is_set():
+                    if not self.stop_event.is_set() and not self.emergency.is_set():
+                        self._last_manual_cmd_ts = time.monotonic()
+                        self.mission_active = False
+                        self.set_led(0.0, 1.0, 0.4)
+                        self._start_external_hover_watchdog()
+                        handed_off_to_hover = self.manual_hover_active
+                        self.log(
+                            "Возврат на старт прерван по торможению камеры MAIN -> переход в manual_hover без автопосадки."
+                        )
+                else:
+                    self.mission_stage = "complete"
+                    self.log("Все зоны облетены! Начинаю двухступенчатую мягкую посадку...")
 
         except InterruptedError as exc:
             self.last_error = str(exc)
@@ -1840,16 +1891,19 @@ class DroneAgent:
                 pass
             try:
                 st = enum_name(self.drone.get_fly_state())
-                if took_off or st == "IN_SKY":
+                if handed_off_to_hover and self.manual_hover_active:
+                    pass
+                elif took_off or st == "IN_SKY":
                     self._soft_land(reason=self.mission_stage or "Завершение миссии")
                 elif st == "ARMED":
                     self.drone.disarm()
             finally:
-                self.set_led(0.0, 1.0, 0.0)
                 self.mission_active = False
-                self.current_zone = ""
-                if self.mission_stage in ("landing", "soft_landing"):
-                    self.mission_stage = "idle"
+                if not (handed_off_to_hover and self.manual_hover_active):
+                    self.set_led(0.0, 1.0, 0.0)
+                    self.current_zone = ""
+                    if self.mission_stage in ("landing", "soft_landing"):
+                        self.mission_stage = "idle"
 
     def close(self) -> None:
         self._running = False
@@ -2023,7 +2077,9 @@ def make_handler(agent: DroneAgent):
                     msg = agent.stop_and_land()
                     self._send_json({"ok": True, "message": msg})
                 elif path == "/flight/obstacle_brake":
-                    res = agent.trigger_obstacle_brake(str(body.get("reason", "Препятствие/сетка по камере MAIN")))
+                    res = agent.trigger_obstacle_brake(
+                        str(body.get("reason") or "Препятствие/сетка по камере MAIN")
+                    )
                     self._send_json(res)
                 elif path == "/flight/start_point":
                     raw_sp = body.get("start_pos") if "start_pos" in body else body

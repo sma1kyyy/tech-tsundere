@@ -4256,17 +4256,30 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
   if (!barEl || !linkEl || !battEl || !navEl || !camsEl || !noteEl) return;
 
   const pf = (d && typeof d.preflight === 'object' && d.preflight !== null) ? d.preflight : null;
+  const pfChecks = (pf && typeof pf.checks === 'object' && pf.checks !== null) ? pf.checks : null;
+  const linkCheck = typeof pfChecks?.link === 'boolean' ? pfChecks.link : null;
+  const battCheck = typeof pfChecks?.battery === 'boolean'
+    ? pfChecks.battery
+    : (typeof pf?.battery_ok === 'boolean' ? pf.battery_ok : null);
+  const navCheck = typeof pfChecks?.nav_opt === 'boolean'
+    ? pfChecks.nav_opt
+    : (typeof pf?.nav_ok === 'boolean' ? pf.nav_ok : null);
+  const camsCheck = typeof pfChecks?.cameras === 'boolean' ? pfChecks.cameras : null;
+
   const hasTelemetry = Boolean(st && st.fly_state && st.connected !== false);
-  const droneOnline = Boolean(isSim || (isRelay && hasTelemetry) || hasTelemetry);
+  const droneOnline = Boolean(linkCheck !== false && (isSim || (isRelay && hasTelemetry) || hasTelemetry || linkCheck === true));
 
   // 1. Link Chip (#pfLink)
   if (isSim) {
     linkEl.textContent = '🔗 Борт: 3D Сим';
-    linkEl.className = 'pf-chip sim';
-  } else if (isRelay && hasTelemetry) {
+    linkEl.className = linkCheck === false ? 'pf-chip err' : 'pf-chip sim';
+  } else if (linkCheck === false) {
+    linkEl.textContent = hasTelemetry ? '🔗 Борт: Нет связи' : '🔗 Борт: Ожидание';
+    linkEl.className = hasTelemetry ? 'pf-chip err' : 'pf-chip warn';
+  } else if (isRelay && (hasTelemetry || linkCheck === true)) {
     linkEl.textContent = '🔗 Борт: Облако';
     linkEl.className = 'pf-chip cyan';
-  } else if (hasTelemetry) {
+  } else if (hasTelemetry || linkCheck === true) {
     linkEl.textContent = '🔗 Борт: Онлайн';
     linkEl.className = 'pf-chip ok';
   } else {
@@ -4278,7 +4291,7 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
   const bv = (st && typeof st.battery_v === 'number' && st.battery_v > 0) ? st.battery_v : null;
   if (bv !== null) {
     battEl.textContent = `🔋 АКБ: ${bv.toFixed(2)} В`;
-    if (pf?.battery_ok === false || bv < 7.15) {
+    if (battCheck === false || bv < 7.15) {
       battEl.className = 'pf-chip err';
     } else if (bv < 7.45) {
       battEl.className = 'pf-chip warn';
@@ -4288,6 +4301,12 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
   } else if (isSim) {
     battEl.textContent = '🔋 АКБ: 8.15 В';
     battEl.className = 'pf-chip ok';
+  } else if (battCheck === true) {
+    battEl.textContent = '🔋 АКБ: OK';
+    battEl.className = 'pf-chip ok';
+  } else if (battCheck === false && hasTelemetry) {
+    battEl.textContent = '🔋 АКБ: Нет данных';
+    battEl.className = 'pf-chip err';
   } else {
     battEl.textContent = '🔋 АКБ: —';
     battEl.className = 'pf-chip';
@@ -4302,18 +4321,18 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
   if (hasTelemetry) {
     if (!rawNav || rawNav === '—' || rawNav === '-') {
       navEl.textContent = `🧭 Поток ${navSys}: —`;
-      navEl.className = isSim ? 'pf-chip ok' : 'pf-chip warn';
+      navEl.className = (isSim || navCheck === true) ? 'pf-chip ok' : (navCheck === false ? 'pf-chip err' : 'pf-chip warn');
     } else {
       navEl.textContent = `🧭 ${navSys}: ${rawNav}`;
-      if (pf?.nav_ok === false || (!isSim && badNavSet.has(rawNav))) {
+      if (navCheck === false || (!isSim && badNavSet.has(rawNav))) {
         navEl.className = 'pf-chip err';
-      } else if (isSim || okNavSet.has(rawNav)) {
+      } else if (isSim || navCheck === true || okNavSet.has(rawNav)) {
         navEl.className = 'pf-chip ok';
       } else {
         navEl.className = 'pf-chip warn';
       }
     }
-  } else if (isSim) {
+  } else if (isSim || navCheck === true) {
     navEl.textContent = '🧭 OPT: OK';
     navEl.className = 'pf-chip ok';
   } else {
@@ -4322,19 +4341,34 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
   }
 
   // 4. Dual Cameras Chip (#pfCams)
+  const hasMainConnFlag = Boolean(vis && typeof vis.main_connected === 'boolean');
+  const mainVisConn = hasMainConnFlag
+    ? vis.main_connected
+    : Boolean(vis?.stream_connected || Number(vis?.main_fps ?? 0) > 0);
+  const hasOptConnFlag = Boolean(vis && typeof vis.opt_connected === 'boolean');
+  const optVisConn = hasOptConnFlag
+    ? vis.opt_connected
+    : Boolean(vis?.opt_stream_connected || Number(vis?.opt_fps ?? 0) > 0);
+
   const mainOk = Boolean(
-    isSim ||
-    vis?.main_connected ||
-    vis?.stream_connected ||
-    Number(vis?.main_fps ?? vis?.vision_fps ?? 0) > 0
+    st?.main_shm_ready !== false && (
+      isSim
+        ? st?.camera_ok !== false
+        : (hasMainConnFlag
+            ? (vis.main_connected || (st?.camera_ok === true && !vis.stream_connected))
+            : (mainVisConn || st?.camera_ok === true))
+    )
   );
   const optOk = Boolean(
-    isSim ||
-    vis?.opt_connected ||
-    vis?.opt_stream_connected ||
-    Number(vis?.opt_fps ?? 0) > 0
+    st?.opt_shm_ready !== false && (
+      isSim
+        ? st?.opt_camera_ok !== false
+        : (hasOptConnFlag
+            ? (vis.opt_connected || (st?.opt_camera_ok === true && !vis.stream_connected))
+            : (optVisConn || st?.opt_camera_ok === true))
+    )
   );
-  if (mainOk && optOk) {
+  if (camsCheck === true || (camsCheck !== false && mainOk && optOk)) {
     camsEl.textContent = '📷 MAIN + OPT OK';
     camsEl.className = 'pf-chip ok';
   } else if (mainOk && !optOk) {
@@ -4343,7 +4377,7 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
   } else if (!mainOk && optOk) {
     camsEl.textContent = '📷 MAIN — · OPT OK';
     camsEl.className = 'pf-chip warn';
-  } else if (hasTelemetry) {
+  } else if (hasTelemetry || camsCheck === false) {
     camsEl.textContent = '📷 Камеры: Ожидание';
     camsEl.className = 'pf-chip warn';
   } else {
@@ -4396,13 +4430,24 @@ function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
     }
   }
 
-  const explicitServerReady = Boolean(pf && (pf.ready === true || pf.ok === true) && !serverBlockers.length);
+  const explicitServerReady = Boolean(
+    pf &&
+    (pf.ready_to_fly === true || pf.ready === true || pf.ok === true) &&
+    !serverBlockers.length
+  );
+  const explicitServerNotReady = Boolean(pf && pf.ready_to_fly === false);
+  if (explicitServerNotReady && !serverBlockers.length && !clientBlockers.length) {
+    if (linkCheck === false) clientBlockers.push(`Нет связи с бортом ${hostLabel}`);
+    if (battCheck === false) clientBlockers.push('Не пройдена проверка напряжения АКБ');
+    if (navCheck === false) clientBlockers.push(`Оптическая навигация ${navSys} не готова`);
+    if (camsCheck === false) clientBlockers.push('Камеры MAIN / OPT ещё не передают кадры');
+  }
   const blockers = serverBlockers.length ? serverBlockers : (explicitServerReady ? [] : clientBlockers);
   const warnings = serverWarnings.length ? serverWarnings : clientWarnings;
   const withWarnIcon = txt => (/^[⚠⛔✓]/.test(txt) ? txt : `⚠ ${txt}`);
 
-  if (blockers.length > 0) {
-    noteEl.textContent = withWarnIcon(blockers.join(' · '));
+  if (blockers.length > 0 || explicitServerNotReady) {
+    noteEl.textContent = withWarnIcon(blockers.length ? blockers.join(' · ') : 'Борт ещё не готов к взлёту');
     noteEl.className = !droneOnline ? 'pf-blocker-note warn' : 'pf-blocker-note err';
     barEl.className = !droneOnline ? 'preflight-bar pf-warn' : 'preflight-bar pf-err';
   } else if (warnings.length > 0 && !explicitServerReady) {
@@ -4470,11 +4515,11 @@ async function pollLiveState() {
     // Update Preflight Readiness Bar & Auto-Heal Both MJPEG Streams
     updatePreflightChecklist(d, st, vis, isSim, isRelay);
 
+    const hasMainConn = Boolean(vis && typeof vis.main_connected === 'boolean');
     const mainBackendConnected = Boolean(
       isSim ||
-      vis?.main_connected ||
-      vis?.stream_connected ||
-      (isRelay && Number(vis?.main_fps ?? vis?.vision_fps ?? 0) > 0)
+      (hasMainConn ? vis.main_connected : vis?.stream_connected) ||
+      (isRelay && vis?.main_connected !== false && Number(vis?.main_fps ?? (hasMainConn ? 0 : vis?.vision_fps) ?? 0) > 0)
     );
     const optBackendConnected = Boolean(
       isSim ||
@@ -4683,7 +4728,10 @@ async function pollLiveState() {
       // Standby visibility is managed cleanly by ensureStreamAlive() + onload/onerror
       const imgMainEl = document.getElementById('streamMain');
       const imgOptEl = document.getElementById('streamOpt');
-      if ((vis.stream_connected || vis.main_connected) && imgMainEl && imgMainEl.naturalWidth > 0 && !state.streamHealth.main.errored) {
+      const mainStreamConnected = (vis && typeof vis.main_connected === 'boolean')
+        ? vis.main_connected
+        : Boolean(vis.stream_connected);
+      if (mainStreamConnected && imgMainEl && imgMainEl.naturalWidth > 0 && !state.streamHealth.main.errored) {
         document.getElementById('standbyMain').classList.add('hidden');
       }
       if ((vis.opt_connected || vis.opt_stream_connected) && imgOptEl && imgOptEl.naturalWidth > 0 && !state.streamHealth.opt.errored) {

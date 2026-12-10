@@ -1016,11 +1016,16 @@ class DroneBridge:
                 self.sim.log(f"LED -> RGB({r:.1f}, {g:.1f}, {b:.1f})")
                 return {"ok": True}
             if norm_path == "/flight/start_point":
-                raw_sp = body.get("start_pos") if isinstance(body.get("start_pos"), dict) else body
-                return self.sim.set_start_point(
-                    float(raw_sp.get("fwd", raw_sp.get("y", 0.0)) or 0.0),
-                    float(raw_sp.get("right", raw_sp.get("x", 0.0)) or 0.0),
-                )
+                from pioneer_kit.drone_agent import normalize_start_pos
+
+                try:
+                    sf, sr = normalize_start_pos(
+                        body.get("start_pos") if "start_pos" in body else body,
+                        default=tuple(self.sim.start_nose),
+                    )
+                except (TypeError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
+                return self.sim.set_start_point(sf, sr)
             if norm_path == "/flight/takeoff":
                 return self.sim.takeoff_hover(
                     float(body.get("altitude_m", 1.25)),
@@ -1034,16 +1039,24 @@ class DroneBridge:
                     yaw_deg=body["yaw_deg"],
                 )
             if norm_path == "/flight/obstacle_brake":
-                return self.sim.obstacle_brake()
+                return self.sim.obstacle_brake(body.get("reason"))
             if norm_path == "/mission/start":
-                return self.sim.start_mission(
-                    zones=body.get("zones", []),
-                    altitude_m=float(body.get("altitude_m", 1.35)),
-                    hover_s=float(body.get("hover_s", 2.0)),
-                    gimbal_deg=float(body.get("gimbal_deg", 10.0)),
-                    start_pos=body.get("start_pos"),
-                    nose_first=bool(body.get("nose_first", True)),
-                )
+                try:
+                    gimbal_deg = (
+                        float(self.sim.target_gimbal_deg)
+                        if body.get("gimbal_deg") is None
+                        else float(body["gimbal_deg"])
+                    )
+                    return self.sim.start_mission(
+                        zones=body.get("zones", []),
+                        altitude_m=float(body.get("altitude_m", 1.35)),
+                        hover_s=float(body.get("hover_s", 2.0)),
+                        gimbal_deg=gimbal_deg,
+                        start_pos=body.get("start_pos"),
+                        nose_first=bool(body.get("nose_first", True)),
+                    )
+                except (TypeError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
             if norm_path in ("/mission/stop", "/land"):
                 return self.sim.stop_and_land()
             return {"ok": False, "error": f"Неизвестная команда симулятора: {norm_path}"}
@@ -1357,6 +1370,10 @@ exit [lindex $result 3]
             # 2. Останавливаем предыдущий локальный SSH-процесс, если был
             if self._agent_proc is not None and self._agent_proc.poll() is None:
                 self._agent_proc.terminate()
+                try:
+                    self._agent_proc.wait(timeout=2.0)
+                except Exception:
+                    self._agent_proc.kill()
                 self._agent_proc = None
             self._agent_tail.clear()
 
@@ -1364,21 +1381,29 @@ exit [lindex $result 3]
             # ВАЖНО: не перезапускаем media-server вслепую — восстанавливаем V4L2/ISP RK3576 ТОЛЬКО если пропали SHM-сокеты или упали сервисы!
             q_pass = shlex.quote(self.ssh_pass)
             remote_cmd = (
-                "if [ -f /tmp/drone_agent.pid ]; then kill $(cat /tmp/drone_agent.pid) 2>/dev/null || true; fi; "
+                "if [ -f /tmp/drone_agent.pid ]; then "
+                "_oldpid=$(cat /tmp/drone_agent.pid 2>/dev/null || true); "
+                "if [ -n \"$_oldpid\" ] && kill -0 \"$_oldpid\" 2>/dev/null; then "
+                "kill \"$_oldpid\" 2>/dev/null || true; sleep 0.4; "
+                "kill -0 \"$_oldpid\" 2>/dev/null && kill -9 \"$_oldpid\" 2>/dev/null || true; "
+                "fi; fi; "
                 f"fuser -k {self.agent_port}/tcp 2>/dev/null || true; sleep 0.5; "
-                f"printf '%s\\n' {q_pass} | sudo -S systemctl stop servo-rc-trigger.service 2>/dev/null || true; "
+                f"printf '%s\\n' {q_pass} | sudo -S -p '' systemctl stop servo-rc-trigger.service 2>/dev/null || true; "
+                "_mpid=$(systemctl show -p MainPID --value motion-opt.service 2>/dev/null || echo 0); "
                 "if [ -S /tmp/optcamera ] && [ -S /tmp/maincamera ] "
                 "&& systemctl is-active --quiet media-server.service "
-                "&& systemctl is-active --quiet motion-opt.service; then "
+                "&& systemctl is-active --quiet motion-opt.service "
+                "&& [ -n \"$_mpid\" ] && [ \"$_mpid\" != \"0\" ] && [ -d \"/proc/$_mpid\" ] "
+                "&& [ ! /tmp/optcamera -nt \"/proc/$_mpid\" ]; then "
                 "echo \"[bootstrap] SHM cameras & motion-opt healthy\"; "
                 "else "
                 "echo \"[bootstrap] Recovering RK3576 media-server & motion-opt...\"; "
-                f"printf '%s\\n' {q_pass} | sudo -S systemctl stop motion-opt.service media-server.service 2>/dev/null || true; "
-                f"printf '%s\\n' {q_pass} | sudo -S fuser -k /dev/video47 /dev/video44 2>/dev/null || true; "
-                f"printf '%s\\n' {q_pass} | sudo -S rm -f /tmp/optcamera /tmp/maincamera 2>/dev/null || rm -f /tmp/optcamera /tmp/maincamera; sleep 1.0; "
-                f"printf '%s\\n' {q_pass} | sudo -S systemctl start media-server.service; "
-                "for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do [ -S /tmp/optcamera ] && [ -S /tmp/maincamera ] && break; sleep 0.5; done; "
-                f"printf '%s\\n' {q_pass} | sudo -S systemctl restart motion-opt.service && sleep 0.8; "
+                f"printf '%s\\n' {q_pass} | sudo -S -p '' systemctl stop motion-opt.service media-server.service 2>/dev/null || true; "
+                f"printf '%s\\n' {q_pass} | sudo -S -p '' fuser -k /dev/video47 /dev/video44 2>/dev/null || true; "
+                f"printf '%s\\n' {q_pass} | sudo -S -p '' rm -f /tmp/optcamera /tmp/maincamera 2>/dev/null || rm -f /tmp/optcamera /tmp/maincamera; sleep 1.0; "
+                f"printf '%s\\n' {q_pass} | sudo -S -p '' systemctl start media-server.service; "
+                "for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S /tmp/optcamera ] && [ -S /tmp/maincamera ] && break; sleep 0.5; done; sleep 0.4; "
+                f"printf '%s\\n' {q_pass} | sudo -S -p '' systemctl restart motion-opt.service && sleep 1.4; "
                 "fi; "
                 f"python3 -u ~/drone_agent.py --port {self.agent_port}"
             )

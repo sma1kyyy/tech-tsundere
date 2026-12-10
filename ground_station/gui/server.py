@@ -690,6 +690,11 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                     "ok": True,
                     "mode": mode,
                     "preflight": preflight_summary,
+                    "vision": {
+                        "main_connected": vision_st.get("main_connected", False),
+                        "opt_connected": vision_st.get("opt_connected", False),
+                        "forward_guard": vision_st.get("forward_guard"),
+                    },
                     "vision_fps": vision_st.get("vision_fps", 0.0),
                     "main_fps": vision_st.get("main_fps", 0.0),
                     "opt_fps": vision_st.get("opt_fps", 0.0),
