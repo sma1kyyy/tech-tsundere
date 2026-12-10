@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import inspect
 import io
 import json
 import math
@@ -389,6 +390,151 @@ def stitch_run_directory(run_dir: Path, run_name: str) -> Dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------------- Preflight & Health Helpers
+def _resolve_bridge_mode(bridge: DroneBridge, drone_status: Optional[Dict[str, Any]]) -> str:
+    """Возвращает активный режим моста без повторного TCP-опроса /status при уже известном offline."""
+    if bridge.sim_enabled or bridge.is_relay_receiving() or drone_status is not None or not hasattr(bridge, "_direct_last_ts"):
+        return bridge.get_mode()
+    if (time.time() - float(getattr(bridge, "_direct_last_ts", 0.0))) < 3.5:
+        return "direct"
+    return "offline"
+
+
+def _build_preflight_summary(
+    bridge: DroneBridge,
+    mode: str,
+    drone_status: Optional[Dict[str, Any]],
+    vision: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Формирует единую сводку предполётной готовности БПЛА (связь, АКБ, оптическая навигация, камеры)
+    для GET /api/health и GET /api/live/state.
+    """
+    bridge_fn = getattr(bridge, "get_preflight_summary", None)
+    if callable(bridge_fn):
+        try:
+            sig = inspect.signature(bridge_fn)
+            params = list(sig.parameters.values())
+            accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+            kw: Dict[str, Any] = {}
+            for key, val in (
+                ("mode", mode),
+                ("drone_status", drone_status),
+                ("status", drone_status),
+                ("vision", vision),
+                ("vision_state", vision),
+            ):
+                if accepts_var_kw or key in sig.parameters:
+                    kw[key] = val
+            res = bridge_fn(**kw) if kw else bridge_fn()
+            if (
+                isinstance(res, dict)
+                and isinstance(res.get("checks"), dict)
+                and isinstance(res.get("blockers"), list)
+                and "ready_to_fly" in res
+            ):
+                raw_checks = res["checks"]
+                norm_checks = {
+                    "link": bool(raw_checks.get("link", False)),
+                    "battery": bool(raw_checks.get("battery", False)),
+                    "nav_opt": bool(raw_checks.get("nav_opt", raw_checks.get("nav", False))),
+                    "cameras": bool(raw_checks.get("cameras", raw_checks.get("camera", False))),
+                }
+                return {
+                    **res,
+                    "mode": str(res.get("mode") or mode),
+                    "checks": norm_checks,
+                    "blockers": [str(b) for b in res["blockers"] if str(b).strip()],
+                    "ready_to_fly": bool(res["ready_to_fly"]),
+                }
+        except Exception:
+            pass
+
+    if mode == "simulator":
+        mission_active = bool((drone_status or {}).get("mission_active"))
+        sim_blockers: List[str] = ["Полётная миссия уже выполняется в 3D-симуляторе"] if mission_active else []
+        return {
+            "mode": mode,
+            "ready_to_fly": not mission_active,
+            "checks": {
+                "link": True,
+                "battery": True,
+                "nav_opt": True,
+                "cameras": True,
+            },
+            "blockers": sim_blockers,
+        }
+
+    if drone_status is None:
+        return {
+            "mode": mode,
+            "ready_to_fly": False,
+            "checks": {
+                "link": False,
+                "battery": False,
+                "nav_opt": False,
+                "cameras": False,
+            },
+            "blockers": ["Нет связи с бортом 10.42.0.1 (подключите Wi-Fi дрона PMINI2-*)"],
+        }
+
+    link_ok = True
+    bv = drone_status.get("battery_v")
+    has_bv = isinstance(bv, (int, float))
+    batt_ok = bool(has_bv and float(bv) >= 7.42)
+
+    nav_val = drone_status.get("nav_status")
+    nav_raw = str(nav_val or "").strip()
+    nav_ok = nav_raw.upper() == "OK"
+
+    has_cam_fields = ("camera_ok" in drone_status) or ("opt_camera_ok" in drone_status)
+    cam_ok = bool(
+        drone_status.get("camera_ok")
+        or drone_status.get("opt_camera_ok")
+        or vision.get("stream_connected")
+    )
+    mission_active = bool(drone_status.get("mission_active"))
+
+    raw_blockers = drone_status.get("preflight_blockers")
+    if isinstance(raw_blockers, list):
+        blockers = [str(item).strip() for item in raw_blockers if str(item).strip()]
+        if mission_active and not any("мисси" in b.lower() for b in blockers):
+            blockers.append("Полётная миссия уже выполняется")
+        if not has_bv:
+            batt_ok = not any(k in b.lower() for b in blockers for k in ("акб", "батар", "заряд"))
+        if nav_val is None:
+            nav_ok = not any(k in b.lower() for b in blockers for k in ("навиг", "opt", "поток"))
+        if not has_cam_fields and not vision.get("stream_connected"):
+            cam_ok = not any(k in b.lower() for b in blockers for k in ("камер", "видео"))
+        ready_to_fly = bool(link_ok and not mission_active and len(blockers) == 0)
+    else:
+        blockers = []
+        if not batt_ok:
+            if has_bv:
+                blockers.append(f"Низкий заряд АКБ {float(bv):.2f} В (нужно ≥ 7.42 В)")
+            else:
+                blockers.append("Нет данных напряжения АКБ с борта")
+        if not nav_ok:
+            blockers.append(f"Оптическая навигация не готова (статус: {nav_raw or 'NO_DATA'}, нужен OK)")
+        if not cam_ok:
+            blockers.append("Камеры MAIN / OPT ещё не передают видеокадры")
+        if mission_active:
+            blockers.append("Полётная миссия уже выполняется")
+        ready_to_fly = bool(link_ok and batt_ok and nav_ok and cam_ok and not mission_active)
+
+    return {
+        "mode": mode,
+        "ready_to_fly": ready_to_fly,
+        "checks": {
+            "link": link_ok,
+            "battery": batt_ok,
+            "nav_opt": nav_ok,
+            "cameras": cam_ok,
+        },
+        "blockers": blockers,
+    }
+
+
 # --------------------------------------------------------------------------- HTTP Request Handler
 def make_handler(received_dir: Path, bridge: DroneBridge):
     received_root = received_dir.resolve()
@@ -499,11 +645,33 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self._send_json({"networks": bridge.get_effective_wifi_networks(force_refresh=force), "source": src})
                 return
 
+            if path == "/api/health":
+                drone_st = bridge.get_drone_status()
+                mode = _resolve_bridge_mode(bridge, drone_st)
+                vision_st = bridge.vision_state()
+                relay_st = bridge.relay_client.get_status()
+                preflight_summary = _build_preflight_summary(bridge, mode, drone_st, vision_st)
+                self._send_json({
+                    "ok": True,
+                    "mode": mode,
+                    "preflight": preflight_summary,
+                    "vision_fps": vision_st.get("vision_fps", 0.0),
+                    "main_fps": vision_st.get("main_fps", 0.0),
+                    "opt_fps": vision_st.get("opt_fps", 0.0),
+                    "yolo_device": vision_st.get("yolo_device", bridge.yolo_device),
+                    "yolo_weights": vision_st.get("yolo_weights", bridge.yolo_weights),
+                    "relay_receiving": bridge.is_relay_receiving(),
+                    "uplink_relay": relay_st,
+                })
+                return
+
             if path == "/api/live/state":
                 drone_st = bridge.get_drone_status()
-                mode = bridge.get_mode()
+                mode = _resolve_bridge_mode(bridge, drone_st)
                 relay_st = bridge.relay_client.get_status()
                 pub_urls = discover_public_urls()
+                vision_st = bridge.vision_state()
+                preflight_summary = _build_preflight_summary(bridge, mode, drone_st, vision_st)
                 self._send_json({
                     "host": bridge.host,
                     "mode": mode,
@@ -518,7 +686,8 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                     "public_urls": pub_urls,
                     "public_url": pub_urls[0] if pub_urls else "",
                     "drone": drone_st,
-                    "vision": bridge.vision_state(),
+                    "vision": vision_st,
+                    "preflight": preflight_summary,
                 })
                 return
 

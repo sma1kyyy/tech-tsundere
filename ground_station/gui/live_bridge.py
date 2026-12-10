@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import base64
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 import importlib.util
 import json
 import math
@@ -28,8 +30,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -41,9 +42,9 @@ from ground_station.mapping.mapper import CameraModel  # noqa: E402
 
 DEFAULT_RECEIVED_DIR = ROOT / "pioneer_kit" / "received"
 LIVE_CAPTURES_DIR = DEFAULT_RECEIVED_DIR / "live_session"
-OPENER = build_opener(ProxyHandler({}))
 
 AGENT_REQUIRED_VERSION = "v3-dualcam-softland"
+MIN_PREFLIGHT_BATTERY_V = 7.42
 RELAY_ACTIVE_TTL_S = 4.5
 AUTO_PIN_INTERVAL_S = 0.9
 SPATIAL_NMS_RADIUS_M = 0.28
@@ -262,10 +263,7 @@ def get_current_wifi_info() -> Dict[str, Any]:
         except Exception:
             pass
 
-    fallback_ip = info["ip_en0"] or _detect_local_ip()
-    info["local_ip"] = fallback_ip
-    if not info["ip_en0"]:
-        info["ip_en0"] = fallback_ip
+    info["local_ip"] = info["ip_en0"] or _detect_local_ip()
     info["drone_reachable"] = ping_host("10.42.0.1")
     return info
 
@@ -351,13 +349,26 @@ def connect_wifi_network(ssid: str, password: str = "geoscan123") -> Dict[str, A
     sys_name = platform.system()
     if sys_name == "Darwin":
         dev = _macos_wifi_device()
-        cmd = ["networksetup", "-setairportnetwork", dev, ssid]
-        if password:
-            cmd.append(password)
+        preferred_saved = ssid in _macos_preferred_drone_ssids(dev)
+        cmd_variants: List[List[str]] = []
+        if preferred_saved and (not password or password == "geoscan123"):
+            # Сеть PMINI2-* уже сохранена в связке ключей macOS — сначала подключаемся без подстановки SSH-пароля geoscan123
+            cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid])
+            if password:
+                cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid, password])
+        else:
+            base_cmd = ["networksetup", "-setairportnetwork", dev, ssid]
+            if password:
+                base_cmd.append(password)
+            cmd_variants.append(base_cmd)
+            if preferred_saved and password:
+                cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid])
+
         last_err = ""
         for attempt in range(3):
             if attempt > 0:
                 time.sleep(1.3)
+            cmd = cmd_variants[min(attempt, len(cmd_variants) - 1)]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=22)
             combined = (proc.stdout + " " + proc.stderr).strip()
             if proc.returncode == 0 and not any(k in proc.stdout for k in ("Failed", "Could not find", "Error")):
@@ -438,6 +449,8 @@ class DroneBridge:
         self._relay_status: Optional[Dict[str, Any]] = None
         self._relay_main_bgr: Any = None
         self._relay_opt_bgr: Any = None
+        self._relay_main_ts: float = 0.0
+        self._relay_opt_ts: float = 0.0
         self._relay_cmd_queue: deque[Dict[str, Any]] = deque(maxlen=50)
         self._relay_cmd_results: Dict[str, Any] = {}
         self._relay_wifi_current: Optional[Dict[str, Any]] = None
@@ -452,12 +465,13 @@ class DroneBridge:
 
         # Direct physical drone status cache & background outbox sync
         self._direct_last_ts: float = 0.0
+        self._direct_fail_ts: float = 0.0
         self._direct_status: Optional[Dict[str, Any]] = None
         self._prev_mission_active: bool = False
         self._outbox_wake = threading.Event()
         self._closed = False
         self._auto_bootstrapping = False
-        self._last_auto_bootstrap_ts: float = 0.0
+        self._last_auto_bootstrap_ts: float = -100.0
         self._outbox_thread = threading.Thread(target=self._outbox_sync_loop, name="bridge-outbox-sync", daemon=True)
         self._outbox_thread.start()
         self._autoboot_thread = threading.Thread(target=self._auto_bootstrap_loop, name="bridge-auto-bootstrap", daemon=True)
@@ -678,7 +692,8 @@ class DroneBridge:
         cmd_results = payload.get("cmd_results")
 
         with self._relay_cmd_cond:
-            self._relay_last_ts = time.time()
+            now_ts = time.time()
+            self._relay_last_ts = now_ts
             if isinstance(raw_status, dict):
                 if self.sim_enabled:
                     self.sim_enabled = False
@@ -687,11 +702,17 @@ class DroneBridge:
                 self._relay_status = st_copy
             elif "status" in payload and raw_status is None:
                 self._relay_status = None
+                self._relay_main_bgr = None
+                self._relay_opt_bgr = None
+                self._relay_main_ts = 0.0
+                self._relay_opt_ts = 0.0
 
             if main_bgr is not None:
                 self._relay_main_bgr = main_bgr
+                self._relay_main_ts = now_ts
             if opt_bgr is not None:
                 self._relay_opt_bgr = opt_bgr
+                self._relay_opt_ts = now_ts
 
             hw_cur = payload.get("host_wifi_current")
             if isinstance(hw_cur, dict):
@@ -721,39 +742,80 @@ class DroneBridge:
     def _agent_url(self, path: str) -> str:
         return f"http://{self.host}:{self.agent_port}{path}"
 
+    def _drone_http_request(
+        self,
+        method: str,
+        path: str,
+        body: Optional[bytes] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: float = 2.0,
+    ) -> Tuple[int, bytes]:
+        """Потокобезопасный прямой HTTP-запрос к борту без системных/VPN прокси и глобального urllib OPENER."""
+        norm_path = path if path.startswith("/") else f"/{path}"
+        req_headers: Dict[str, str] = {"Connection": "close"}
+        if headers:
+            req_headers.update(headers)
+        if body is not None and "Content-Length" not in req_headers:
+            req_headers["Content-Length"] = str(len(body))
+        conn = http.client.HTTPConnection(self.host, self.agent_port, timeout=timeout)
+        try:
+            conn.request(method.upper(), norm_path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            return int(resp.status), data
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def agent_get_json(self, path: str, timeout: float = 2.0) -> Dict[str, Any]:
-        with OPENER.open(self._agent_url(path), timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        status, raw = self._drone_http_request("GET", path, timeout=timeout)
+        if status >= 400:
+            raise http.client.HTTPException(f"HTTP {status} for GET {path}")
+        return json.loads(raw.decode("utf-8"))
 
     def agent_post_json(self, path: str, payload: Dict[str, Any], timeout: float = 5.0) -> Dict[str, Any]:
         raw = json.dumps(payload).encode("utf-8")
-        req = Request(
-            self._agent_url(path),
-            data=raw,
+        status, resp_bytes = self._drone_http_request(
+            "POST",
+            path,
+            body=raw,
             headers={"Content-Type": "application/json"},
-            method="POST",
+            timeout=timeout,
         )
-        try:
-            with OPENER.open(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except HTTPError as exc:
+        if status >= 400:
             try:
-                err_body = exc.read().decode("utf-8", errors="replace")
+                err_body = resp_bytes.decode("utf-8", errors="replace")
                 parsed = json.loads(err_body)
                 if isinstance(parsed, dict):
-                    parsed.setdefault("ok", False)
+                    parsed["ok"] = False
+                    if "error" not in parsed:
+                        parsed["error"] = f"HTTP {status}"
                     return parsed
             except Exception:
                 pass
-            return {"ok": False, "error": f"HTTP {exc.code}: {exc.reason}"}
+            err_text = resp_bytes.decode("utf-8", errors="replace").strip()[:200]
+            return {"ok": False, "error": f"HTTP {status}: {err_text}" if err_text else f"HTTP {status}"}
+        return json.loads(resp_bytes.decode("utf-8"))
 
-    def is_agent_alive(self) -> bool:
+    @staticmethod
+    def _is_airborne_status(st: Optional[Dict[str, Any]]) -> bool:
+        if not isinstance(st, dict):
+            return False
+        fstate = str(st.get("flight_state") or st.get("fly_state") or "").strip().upper()
+        if fstate in ("IN_SKY", "TAKING_OFF", "LANDING", "ARMED"):
+            return True
+        return bool(st.get("mission_active") or st.get("manual_hover_active"))
+
+    def is_agent_alive(self, timeout: float = 1.8) -> bool:
         try:
-            st = self.agent_get_json("/status", timeout=1.0)
+            st = self.agent_get_json("/status", timeout=timeout)
             self._direct_status = st
             self._direct_last_ts = time.time()
             return True
         except Exception:
+            self._direct_fail_ts = time.time()
             return False
 
     def get_drone_status(self) -> Optional[Dict[str, Any]]:
@@ -768,7 +830,7 @@ class DroneBridge:
                 st = dict(self._relay_status) if isinstance(self._relay_status, dict) else None
         else:
             try:
-                st = self.agent_get_json("/status", timeout=1.2)
+                st = self.agent_get_json("/status", timeout=1.5)
                 now_mission = bool(st.get("mission_active"))
                 if self._prev_mission_active and not now_mission:
                     self._outbox_wake.set()
@@ -777,11 +839,141 @@ class DroneBridge:
                 self._direct_last_ts = time.time()
                 self.ensure_vision_running()
             except Exception:
+                self._direct_fail_ts = time.time()
                 st = None
 
         if isinstance(st, dict) and "servo_holds" in st and "servo_heartbeat" not in st:
             st["servo_heartbeat"] = st["servo_holds"]
         return st
+
+    def get_preflight_summary(self, status: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Единая предполётная сводка готовности БПЛА к взлёту для всех 4 режимов
+        (simulator | relay | direct | offline).
+        """
+        st: Optional[Dict[str, Any]] = status if isinstance(status, dict) else None
+        if self.sim_enabled:
+            mode = "simulator"
+            if st is None:
+                st = self.sim.get_status()
+        elif self.is_relay_receiving():
+            mode = "relay"
+            if st is None:
+                with self._relay_lock:
+                    st = dict(self._relay_status) if isinstance(self._relay_status, dict) else None
+        else:
+            if st is None:
+                if isinstance(self._direct_status, dict) and (time.time() - self._direct_last_ts) < 3.5:
+                    st = dict(self._direct_status)
+                elif (time.time() - self._direct_fail_ts) >= 2.0 and self.is_agent_alive(timeout=1.0):
+                    st = dict(self._direct_status) if isinstance(self._direct_status, dict) else None
+            mode = "direct" if isinstance(st, dict) else "offline"
+
+        blockers: List[str] = []
+        if mode == "offline":
+            blockers.append(f"Нет связи с бортом {self.host}:{self.agent_port} — подключите Wi-Fi PMINI2-*")
+            return {
+                "ready_to_fly": False,
+                "mode": mode,
+                "blockers": blockers,
+                "checks": {"link": False, "battery": False, "nav_opt": False, "cameras": False},
+            }
+
+        if mode == "relay" and not isinstance(st, dict):
+            blockers.append("Облачный релей активен, но нет связи с бортовым агентом БПЛА (10.42.0.1:8866)")
+            return {
+                "ready_to_fly": False,
+                "mode": mode,
+                "blockers": blockers,
+                "checks": {"link": False, "battery": False, "nav_opt": False, "cameras": False},
+            }
+
+        assert isinstance(st, dict)
+        is_sim = mode == "simulator" or bool(st.get("is_simulator"))
+
+        # 1. Link check
+        link_ok = bool(st.get("connected", True) is not False)
+        if not link_ok:
+            blockers.append("Нет связи с автопилотом БПЛА")
+
+        # 2. Battery check
+        bv: Optional[float] = None
+        raw_bv = st.get("battery_v")
+        if raw_bv is None and isinstance(st.get("battery"), (list, tuple)) and st["battery"]:
+            raw_bv = st["battery"][0]
+        if raw_bv is not None:
+            try:
+                f_bv = float(raw_bv)
+                if math.isfinite(f_bv) and f_bv > 0.0:
+                    bv = f_bv
+            except (TypeError, ValueError):
+                bv = None
+
+        if bv is None:
+            battery_ok = is_sim
+            if not battery_ok:
+                blockers.append("Нет телеметрии напряжения АКБ")
+        elif bv < MIN_PREFLIGHT_BATTERY_V:
+            battery_ok = False
+            blockers.append(f"Низкий заряд АКБ ({bv:.2f} В < {MIN_PREFLIGHT_BATTERY_V:.2f} В) — замените аккумулятор")
+        else:
+            battery_ok = True
+
+        # 3. Optical flow / LPS local navigation check
+        nav_sys = str(st.get("nav_system") or ("OPT" if is_sim else "UNKNOWN")).strip().upper()
+        nav_st = str(st.get("nav_status") or ("OK" if is_sim else "UNKNOWN")).strip().upper()
+        sys_valid = nav_sys in ("OPT", "LPS") or ("nav_system" not in st and nav_st == "OK")
+        status_valid = nav_st in ("OK", "READY", "STABLE", "ACTIVE", "GOOD", "TRACKING")
+        nav_ok = bool(sys_valid and status_valid)
+        if not nav_ok:
+            disp_sys = nav_sys if nav_sys else "OPT"
+            disp_st = nav_st if nav_st else "NO_DATA"
+            blockers.append(f"Оптический поток {disp_sys}: {disp_st} — осветите текстурный пол под нижней камерой")
+
+        # 4. Dual cameras (MAIN + OPT) check
+        with self._frame_lock:
+            bridge_main_conn = self._main_connected
+            bridge_opt_conn = self._opt_connected
+        shm_main_bad = st.get("main_shm_ready") is False
+        shm_opt_bad = st.get("opt_shm_ready") is False
+
+        if is_sim:
+            main_ok = bool(st.get("camera_ok", True)) and not shm_main_bad
+            opt_ok = bool(st.get("opt_camera_ok", True)) and not shm_opt_bad
+        else:
+            main_ok = (bool(st["camera_ok"]) if "camera_ok" in st else bridge_main_conn) and not shm_main_bad
+            opt_ok = (bool(st["opt_camera_ok"]) if "opt_camera_ok" in st else bridge_opt_conn) and not shm_opt_bad
+
+        cameras_ok = bool(main_ok and opt_ok)
+        if not cameras_ok:
+            if not main_ok and not opt_ok:
+                blockers.append("Камеры MAIN и OPT ещё не отдают видеокадры")
+            elif not opt_ok:
+                blockers.append("Нижняя камера OPT (-90°) не готова (проверьте /tmp/optcamera)")
+            else:
+                blockers.append("Курсовая камера MAIN не готова (проверьте /tmp/maincamera)")
+
+        # Flight / mission state blockers
+        fstate = str(st.get("flight_state") or st.get("fly_state") or "ON_LAND").strip().upper()
+        if st.get("mission_active"):
+            blockers.append("Выполняется активная миссия")
+        elif fstate in ("IN_SKY", "TAKING_OFF", "LANDING", "ARMED"):
+            blockers.append(f"Дрон уже находится в полётном режиме ({fstate})")
+        elif not is_sim and fstate not in ("ON_LAND", ""):
+            blockers.append(f"Автопилот не подтвердил нахождение на земле ({fstate})")
+
+        ready_to_fly = bool(link_ok and battery_ok and nav_ok and cameras_ok and len(blockers) == 0)
+        return {
+            "ready_to_fly": ready_to_fly,
+            "mode": mode,
+            "blockers": blockers,
+            "checks": {
+                "link": link_ok,
+                "battery": battery_ok,
+                "nav_opt": nav_ok,
+                "cameras": cameras_ok,
+            },
+        }
 
     def command_drone(self, path: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
@@ -831,8 +1023,7 @@ class DroneBridge:
                     yaw_deg=body["yaw_deg"],
                 )
             if norm_path == "/flight/obstacle_brake":
-                self.sim.log("⚠ Торможение перед сеткой/препятствием по камере MAIN")
-                return {"ok": True}
+                return self.sim.obstacle_brake()
             if norm_path == "/mission/start":
                 return self.sim.start_mission(
                     zones=body.get("zones", []),
@@ -856,7 +1047,7 @@ class DroneBridge:
             if norm_path in ("/mission/stop", "/land"):
                 self._outbox_wake.set()
             return res
-        except (URLError, TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, URLError, TimeoutError, OSError) as exc:
             return {"ok": False, "error": f"Бортовой агент {self.host}:{self.agent_port} недоступен: {exc}"}
 
     def _send_relay_command(
@@ -1088,12 +1279,27 @@ class DroneBridge:
                 return {"ok": False, "error": f"Дрон {self.host} не отвечает на ping. Проверьте Wi-Fi подключение."}
 
             if self.is_agent_alive():
-                cur_st = self.agent_get_json("/status")
+                cur_st = self._direct_status if isinstance(self._direct_status, dict) else self.agent_get_json("/status")
+                if self._is_airborne_status(cur_st):
+                    self.sim_enabled = False
+                    self._direct_status = cur_st
+                    self._direct_last_ts = time.time()
+                    self.ensure_vision_running()
+                    return {
+                        "ok": True,
+                        "already_running": True,
+                        "airborne_protected": True,
+                        "host": self.host,
+                        "status": cur_st,
+                    }
                 if (
                     cur_st.get("agent_version") == AGENT_REQUIRED_VERSION
                     and cur_st.get("servo_int_fix") is True
                     and cur_st.get("arbitrary_start_fix") is True
                     and cur_st.get("nose_first_fix") is True
+                    and cur_st.get("no_mpph264_conflict") is True
+                    and cur_st.get("main_shm_ready", True) is not False
+                    and cur_st.get("opt_shm_ready", True) is not False
                 ):
                     self.sim_enabled = False
                     self._direct_status = cur_st
@@ -1144,12 +1350,25 @@ exit [lindex $result 3]
             self._agent_tail.clear()
 
             # 3. Держим постоянную SSH-сессию (защита от RemoveIPC очистки /dev/shm на PioneerOS Ubuntu)
+            # ВАЖНО: не перезапускаем media-server вслепую — восстанавливаем V4L2/ISP RK3576 ТОЛЬКО если пропали SHM-сокеты или упали сервисы!
             q_pass = shlex.quote(self.ssh_pass)
             remote_cmd = (
                 "if [ -f /tmp/drone_agent.pid ]; then kill $(cat /tmp/drone_agent.pid) 2>/dev/null || true; fi; "
-                f"fuser -k {self.agent_port}/tcp 2>/dev/null || true; sleep 0.4; "
+                f"fuser -k {self.agent_port}/tcp 2>/dev/null || true; sleep 0.5; "
                 f"printf '%s\\n' {q_pass} | sudo -S systemctl stop servo-rc-trigger.service 2>/dev/null || true; "
-                f"printf '%s\\n' {q_pass} | sudo -S systemctl restart media-server && sleep 2 && "
+                "if [ -S /tmp/optcamera ] && [ -S /tmp/maincamera ] "
+                "&& systemctl is-active --quiet media-server.service "
+                "&& systemctl is-active --quiet motion-opt.service; then "
+                "echo \"[bootstrap] SHM cameras & motion-opt healthy\"; "
+                "else "
+                "echo \"[bootstrap] Recovering RK3576 media-server & motion-opt...\"; "
+                f"printf '%s\\n' {q_pass} | sudo -S systemctl stop motion-opt.service media-server.service 2>/dev/null || true; "
+                f"printf '%s\\n' {q_pass} | sudo -S fuser -k /dev/video47 /dev/video44 2>/dev/null || true; "
+                f"printf '%s\\n' {q_pass} | sudo -S rm -f /tmp/optcamera /tmp/maincamera 2>/dev/null || rm -f /tmp/optcamera /tmp/maincamera; sleep 1.0; "
+                f"printf '%s\\n' {q_pass} | sudo -S systemctl start media-server.service; "
+                "for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do [ -S /tmp/optcamera ] && [ -S /tmp/maincamera ] && break; sleep 0.5; done; "
+                f"printf '%s\\n' {q_pass} | sudo -S systemctl restart motion-opt.service && sleep 0.8; "
+                "fi; "
                 f"python3 -u ~/drone_agent.py --port {self.agent_port}"
             )
             env["REMOTE_CMD"] = remote_cmd
@@ -1178,9 +1397,9 @@ expect {{
             drain_t = threading.Thread(target=_drain_ssh, args=(self._agent_proc,), daemon=True)
             drain_t.start()
 
-            for _ in range(44):
+            for _ in range(52):
                 if self.is_agent_alive():
-                    cur_st = self.agent_get_json("/status")
+                    cur_st = self._direct_status if isinstance(self._direct_status, dict) else self.agent_get_json("/status")
                     if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION:
                         self.sim_enabled = False
                         self._direct_status = cur_st
@@ -1244,9 +1463,8 @@ expect {{
                     continue
 
                 try:
-                    with OPENER.open(self._agent_url(f"/runs/{run_id}/{fname}"), timeout=4.0) as resp:
-                        blob = resp.read()
-                    if blob:
+                    status, blob = self._drone_http_request("GET", f"/runs/{run_id}/{fname}", timeout=4.0)
+                    if status == 200 and blob:
                         tmp = dest.with_suffix(dest.suffix + ".tmp")
                         tmp.write_bytes(blob)
                         tmp.replace(dest)
@@ -1259,32 +1477,57 @@ expect {{
         """
         Фоновый авто-подхват физического БПЛА: как только Mac/ПК подключился к Wi-Fi дрона (10.42.0.1 пингуется),
         автоматически загружает и запускает актуальный бортовой агент v3-dualcam-softland без лишних кликов.
+        Защищён от шторма перезапусков media-server (fail_streak >= 3, кулдаун 40 с, запрет в воздухе).
         """
+        fail_streak = 0
         while not self._closed:
             time.sleep(3.0)
             if self._closed or self.is_relay_receiving() or self._auto_bootstrapping:
                 continue
-            if (time.monotonic() - self._last_auto_bootstrap_ts) < 18.0:
-                continue
             try:
                 if not ping_host(self.host):
+                    fail_streak = 0
                     continue
-                if self.is_agent_alive():
+
+                if self.is_agent_alive(timeout=2.0):
                     st = self._direct_status or {}
                     if (
                         st.get("agent_version") == AGENT_REQUIRED_VERSION
                         and st.get("servo_int_fix") is True
                         and st.get("arbitrary_start_fix") is True
                         and st.get("nose_first_fix") is True
+                        and st.get("no_mpph264_conflict") is True
                     ):
+                        fail_streak = 0
                         if self.sim_enabled:
                             self.sim_enabled = False
                         self.ensure_vision_running()
                         continue
+
+                    if self._is_airborne_status(st):
+                        fail_streak = 0
+                        continue
+                    if (time.monotonic() - self._last_auto_bootstrap_ts) < 40.0:
+                        continue
+                else:
+                    if self._is_airborne_status(self._direct_status):
+                        continue
+                    fail_streak += 1
+                    never_responded = self._direct_last_ts <= 0.0 and self._direct_status is None
+                    if not (never_responded or fail_streak >= 3):
+                        continue
+                    if (time.monotonic() - self._last_auto_bootstrap_ts) < 40.0:
+                        continue
+
                 self._auto_bootstrapping = True
                 self._last_auto_bootstrap_ts = time.monotonic()
-                print(f"[DroneBridge] Обнаружен борт {self.host} в Wi-Fi — автозапуск агента и 2 камер...", flush=True)
+                print(
+                    f"[DroneBridge] Обнаружен борт {self.host} в Wi-Fi (streak={fail_streak}) — автозапуск агента и 2 камер...",
+                    flush=True,
+                )
                 res = self.bootstrap_agent(host=self.host, ssh_user=self.ssh_user, ssh_pass=self.ssh_pass)
+                if res.get("ok"):
+                    fail_streak = 0
                 print(f"[DroneBridge] Автозапуск {self.host}: ok={res.get('ok')} {res.get('error', '')}", flush=True)
             except Exception:
                 pass
@@ -1440,15 +1683,12 @@ expect {{
         import numpy as np
 
         try:
-            with OPENER.open(self._agent_url(path), timeout=timeout) as resp:
-                raw = resp.read()
-                if not raw:
-                    return None, getattr(resp, "status", 200)
-                buf = np.frombuffer(raw, dtype=np.uint8)
-                img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
-                return _ensure_bgr(img), getattr(resp, "status", 200)
-        except HTTPError as exc:
-            return None, int(exc.code)
+            status, raw = self._drone_http_request("GET", path, timeout=timeout)
+            if status >= 400 or not raw:
+                return None, status
+            buf = np.frombuffer(raw, dtype=np.uint8)
+            img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+            return _ensure_bgr(img), status
         except Exception:
             return None, 0
 
@@ -1569,236 +1809,252 @@ expect {{
         """
         Неблокирующий поток захвата и рендера MJPEG (~18 FPS) для двух камер (MAIN + OPT).
         Никогда не ждёт завершения YOLO-инференса — накладывает последние закэшированные боксы.
+        Захватывает MAIN и OPT параллельно через HTTP (:8866) без зависаний RTSP :8554/MAIN.
         """
         import cv2
 
-        rtsp_cap = None
-        rtsp_host = ""
         main_frames = 0
         opt_frames = 0
         t_fps = time.monotonic()
         target_dt = 0.054  # ~18.5 FPS
+        cached_ping_ok = False
+        cached_ping_ts = -10.0
 
-        while self._vision_running and not self._closed:
-            t0 = time.monotonic()
-            main_bgr = None
-            opt_bgr = None
-            sim_main_dets: List[Dict[str, Any]] = []
-            sim_opt_dets: List[Dict[str, Any]] = []
-            mode_label = "DIRECT"
+        def _grab_main_live() -> Any:
+            img, code = self._grab_http_bgr("/snapshot/main.jpg", timeout=1.1)
+            if img is None and code in (404, 405, 501):
+                img, _ = self._grab_http_bgr("/snapshot.jpg", timeout=1.1)
+            return img
 
-            try:
-                if self.sim_enabled:
-                    mode_label = "SIM 3D"
-                    if rtsp_cap is not None:
-                        rtsp_cap.release()
-                        rtsp_cap = None
-                    main_bgr, sim_main_dets = self.sim.render_main_frame()
-                    opt_bgr, sim_opt_dets = self.sim.render_opt_frame()
+        def _grab_opt_live() -> Any:
+            img, _ = self._grab_http_bgr("/snapshot/opt.jpg", timeout=0.9)
+            return img
 
-                elif self.is_relay_receiving():
-                    mode_label = "CLOUD RELAY"
-                    if rtsp_cap is not None:
-                        rtsp_cap.release()
-                        rtsp_cap = None
-                    with self._relay_lock:
-                        if self._relay_main_bgr is not None:
-                            main_bgr = self._relay_main_bgr.copy()
-                        if self._relay_opt_bgr is not None:
-                            opt_bgr = self._relay_opt_bgr.copy()
+        cam_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bridge-cam")
+        try:
+            while self._vision_running and not self._closed:
+                t0 = time.monotonic()
+                main_bgr = None
+                opt_bgr = None
+                sim_main_dets: List[Dict[str, Any]] = []
+                sim_opt_dets: List[Dict[str, Any]] = []
+                mode_label = "DIRECT"
 
-                else:
-                    mode_label = "LIVE"
-                    # Fast HTTP snapshot from drone_agent.py (:8866)
-                    main_bgr, code = self._grab_http_bgr("/snapshot/main.jpg", timeout=1.1)
-                    if main_bgr is None and code in (404, 405, 501):
-                        main_bgr, _ = self._grab_http_bgr("/snapshot.jpg", timeout=1.1)
+                try:
+                    if self.sim_enabled:
+                        mode_label = "SIM 3D"
+                        main_bgr, sim_main_dets = self.sim.render_main_frame()
+                        opt_bgr, sim_opt_dets = self.sim.render_opt_frame()
 
-                    # Fallback to RTSP :8554/MAIN if onboard HTTP snapshot not ready
-                    if main_bgr is None and code != 0:
-                        if rtsp_cap is None or not rtsp_cap.isOpened() or rtsp_host != self.host:
-                            if rtsp_cap is not None:
-                                rtsp_cap.release()
-                            rtsp_host = self.host
-                            rtsp_cap = cv2.VideoCapture(f"rtsp://{self.host}:8554/MAIN", cv2.CAP_FFMPEG)
-                            rtsp_cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                        if rtsp_cap is not None and rtsp_cap.isOpened():
-                            ok, f_rtsp = rtsp_cap.read()
-                            if ok and f_rtsp is not None:
-                                main_bgr = _ensure_bgr(f_rtsp)
-                            else:
-                                rtsp_cap.release()
-                                rtsp_cap = None
+                    elif self.is_relay_receiving():
+                        mode_label = "CLOUD RELAY"
+                        now_wall = time.time()
+                        with self._relay_lock:
+                            if self._relay_main_bgr is not None:
+                                if (now_wall - self._relay_main_ts) < RELAY_ACTIVE_TTL_S:
+                                    main_bgr = self._relay_main_bgr.copy()
+                                else:
+                                    self._relay_main_bgr = None
+                                    self._relay_main_ts = 0.0
+                            if self._relay_opt_bgr is not None:
+                                if (now_wall - self._relay_opt_ts) < RELAY_ACTIVE_TTL_S:
+                                    opt_bgr = self._relay_opt_bgr.copy()
+                                else:
+                                    self._relay_opt_bgr = None
+                                    self._relay_opt_ts = 0.0
 
-                    if main_bgr is not None or code != 0:
-                        opt_bgr, _ = self._grab_http_bgr("/snapshot/opt.jpg", timeout=0.8)
+                    else:
+                        mode_label = "LIVE"
+                        if (time.time() - self._direct_last_ts) > 6.0:
+                            now_mono = time.monotonic()
+                            if (now_mono - cached_ping_ts) >= 2.0:
+                                cached_ping_ok = ping_host(self.host)
+                                cached_ping_ts = time.monotonic()
+                            if not cached_ping_ok:
+                                with self._frame_lock:
+                                    self._main_connected = False
+                                    self._opt_connected = False
+                                    self._stream_connected = False
+                                    self._main_fps = 0.0
+                                    self._opt_fps = 0.0
+                                    self._vision_fps = 0.0
+                                main_frames = 0
+                                opt_frames = 0
+                                t_fps = time.monotonic()
+                                time.sleep(0.3)
+                                continue
 
-            except Exception as exc:
-                self._stream_error = str(exc)
+                        # Параллельный HTTP-захват двух камер с бортового агента (:8866)
+                        fut_main = cam_pool.submit(_grab_main_live)
+                        fut_opt = cam_pool.submit(_grab_opt_live)
+                        main_bgr = fut_main.result()
+                        opt_bgr = fut_opt.result()
 
-            if main_bgr is None and opt_bgr is None:
+                except Exception as exc:
+                    self._stream_error = str(exc)
+
+                if main_bgr is None and opt_bgr is None:
+                    with self._frame_lock:
+                        self._main_connected = False
+                        self._opt_connected = False
+                        self._stream_connected = False
+                        self._main_fps = 0.0
+                        self._opt_fps = 0.0
+                        self._vision_fps = 0.0
+                    main_frames = 0
+                    opt_frames = 0
+                    t_fps = time.monotonic()
+                    time.sleep(0.22)
+                    continue
+
+                self._stream_error = ""
+
                 with self._frame_lock:
-                    self._main_connected = False
-                    self._opt_connected = False
-                    self._stream_connected = False
-                    self._main_fps = 0.0
-                    self._opt_fps = 0.0
-                    self._vision_fps = 0.0
-                main_frames = 0
-                opt_frames = 0
-                t_fps = time.monotonic()
-                time.sleep(0.22)
-                continue
+                    self._sim_main_dets = sim_main_dets
+                    self._sim_opt_dets = sim_opt_dets
+                    if self.sim_enabled and self.yolo_enabled and not self._yolo_ready:
+                        self._detections_main = self._filter_sim_dets(sim_main_dets, "main")
+                        self._detections_opt = self._filter_sim_dets(sim_opt_dets, "opt")
 
-            self._stream_error = ""
+                    draw_main_dets = (
+                        list(self._detections_main)
+                        if (self.yolo_enabled and self.yolo_target in ("main", "both"))
+                        else []
+                    )
+                    draw_opt_dets = (
+                        list(self._detections_opt)
+                        if (self.yolo_enabled and self.yolo_target in ("opt", "both"))
+                        else []
+                    )
+                    cur_yolo_ms = self._yolo_ms
 
-            with self._frame_lock:
-                self._sim_main_dets = sim_main_dets
-                self._sim_opt_dets = sim_opt_dets
-                if self.sim_enabled and self.yolo_enabled and not self._yolo_ready:
-                    self._detections_main = self._filter_sim_dets(sim_main_dets, "main")
-                    self._detections_opt = self._filter_sim_dets(sim_opt_dets, "opt")
+                model_badge = f"{self.yolo_weights} ({self.yolo_device})" if self.yolo_enabled else "YOLO OFF"
+                enc_main: Optional[bytes] = None
+                enc_opt: Optional[bytes] = None
 
-                draw_main_dets = (
-                    list(self._detections_main)
-                    if (self.yolo_enabled and self.yolo_target in ("main", "both"))
-                    else []
-                )
-                draw_opt_dets = (
-                    list(self._detections_opt)
-                    if (self.yolo_enabled and self.yolo_target in ("opt", "both"))
-                    else []
-                )
-                cur_yolo_ms = self._yolo_ms
+                # Определяем угол подвеса и дистанцию до сетки по курсу для навигационной камеры MAIN (+10°)
+                st_now = self._fast_cached_drone_status() or {}
+                cur_gimbal = float(st_now.get("gimbal_deg") if st_now.get("gimbal_deg") is not None else 10.0)
+                net_ahead_m = st_now.get("net_ahead_m")
+                main_is_forward = cur_gimbal >= -20.0
 
-            model_badge = f"{self.yolo_weights} ({self.yolo_device})" if self.yolo_enabled else "YOLO OFF"
-            enc_main: Optional[bytes] = None
-            enc_opt: Optional[bytes] = None
+                obs_list: List[str] = []
+                obstacle_close = False
+                if main_bgr is not None and main_is_forward:
+                    mh, mw = main_bgr.shape[:2]
+                    frame_area = max(1.0, float(mh * mw))
+                    for d in draw_main_dets:
+                        bx1, by1, bx2, by2 = [int(v) for v in d["bbox"]]
+                        b_area = max(0.0, float(bx2 - bx1) * float(by2 - by1)) / frame_area
+                        bcx = (bx1 + bx2) * 0.5 / max(1.0, float(mw))
+                        obs_list.append(str(d.get("class", "obj")))
+                        # Крупный объект прямо по курсу в центральных 56% кадра -> близкое препятствие
+                        if b_area >= 0.16 and 0.22 <= bcx <= 0.78:
+                            obstacle_close = True
 
-            # Определяем угол подвеса и дистанцию до сетки по курсу для навигационной камеры MAIN (+10°)
-            st_now = self._fast_cached_drone_status() or {}
-            cur_gimbal = float(st_now.get("gimbal_deg") if st_now.get("gimbal_deg") is not None else 10.0)
-            net_ahead_m = st_now.get("net_ahead_m")
-            main_is_forward = cur_gimbal >= -20.0
+                guard_status = "clear"
+                if obstacle_close or (isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.68):
+                    guard_status = "brake"
+                elif isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.96:
+                    guard_status = "turn_zone"
 
-            obs_list: List[str] = []
-            obstacle_close = False
-            if main_bgr is not None and main_is_forward:
-                mh, mw = main_bgr.shape[:2]
-                frame_area = max(1.0, float(mh * mw))
-                for d in draw_main_dets:
-                    bx1, by1, bx2, by2 = [int(v) for v in d["bbox"]]
-                    b_area = max(0.0, float(bx2 - bx1) * float(by2 - by1)) / frame_area
-                    bcx = (bx1 + bx2) * 0.5 / max(1.0, float(mw))
-                    obs_list.append(str(d.get("class", "obj")))
-                    # Крупный объект прямо по курсу в центральных 56% кадра -> близкое препятствие
-                    if b_area >= 0.16 and 0.22 <= bcx <= 0.78:
-                        obstacle_close = True
+                fwd_guard_obj = {
+                    "net_ahead_m": round(float(net_ahead_m), 2) if isinstance(net_ahead_m, (int, float)) else None,
+                    "status": guard_status,
+                    "obstacle_ahead": obstacle_close,
+                    "gimbal_deg": round(cur_gimbal, 1),
+                    "main_role": "navigation_forward" if main_is_forward else "oblique_scan",
+                    "obstacles": obs_list[:5],
+                }
+                with self._frame_lock:
+                    self._forward_guard = fwd_guard_obj
 
-            guard_status = "clear"
-            if obstacle_close or (isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.68):
-                guard_status = "brake"
-            elif isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.96:
-                guard_status = "turn_zone"
-
-            fwd_guard_obj = {
-                "net_ahead_m": round(float(net_ahead_m), 2) if isinstance(net_ahead_m, (int, float)) else None,
-                "status": guard_status,
-                "obstacle_ahead": obstacle_close,
-                "gimbal_deg": round(cur_gimbal, 1),
-                "main_role": "navigation_forward" if main_is_forward else "oblique_scan",
-                "obstacles": obs_list[:5],
-            }
-            with self._frame_lock:
-                self._forward_guard = fwd_guard_obj
-
-            if main_bgr is not None:
-                role_lbl = "NAV +10 COURSE" if main_is_forward else f"GIMBAL {cur_gimbal:.0f}"
-                hud_main = (
-                    f"MAIN {role_lbl} [{mode_label}] | {model_badge} | "
-                    f"{self._main_fps:.1f} FPS | obs: {len(draw_main_dets)}"
-                )
-                ann_main = self._draw_detections_and_hud(
-                    main_bgr,
-                    draw_main_dets,
-                    hud_main,
-                    box_color=(238, 211, 34),
-                    tag_bg=(96, 52, 18),
-                    draw_nadir_reticle=False,
-                    forward_guard=fwd_guard_obj if main_is_forward else None,
-                )
-                ok_m, jpg_m = cv2.imencode(".jpg", ann_main, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                if ok_m:
-                    enc_main = jpg_m.tobytes()
-                    main_frames += 1
-
-            if opt_bgr is not None:
-                opt_bgr = _ensure_bgr(opt_bgr)
-                hud_opt = (
-                    f"OPT -90 TRASH SCANNER [{mode_label}] | {model_badge} | "
-                    f"{self._opt_fps:.1f} FPS | {cur_yolo_ms:.0f}ms | trash: {len(draw_opt_dets)}"
-                )
-                ann_opt = self._draw_detections_and_hud(
-                    opt_bgr,
-                    draw_opt_dets,
-                    hud_opt,
-                    box_color=(129, 225, 45),
-                    tag_bg=(38, 86, 18),
-                    draw_nadir_reticle=True,
-                )
-                ok_o, jpg_o = cv2.imencode(".jpg", ann_opt, [cv2.IMWRITE_JPEG_QUALITY, 78])
-                if ok_o:
-                    enc_opt = jpg_o.tobytes()
-                    opt_frames += 1
-
-            now = time.monotonic()
-            if now - t_fps >= 1.2:
-                dt_win = now - t_fps
-                self._main_fps = round(main_frames / dt_win, 1) if main_bgr is not None else 0.0
-                self._opt_fps = round(opt_frames / dt_win, 1) if opt_bgr is not None else 0.0
-                self._vision_fps = self._main_fps if self._main_fps > 0 else self._opt_fps
-                main_frames = 0
-                opt_frames = 0
-                t_fps = now
-            elif self._main_fps == 0.0 and main_frames >= 2 and (now - t_fps) >= 0.1:
-                self._main_fps = round(main_frames / (now - t_fps), 1)
-                self._vision_fps = self._main_fps
-                if opt_frames >= 2:
-                    self._opt_fps = round(opt_frames / (now - t_fps), 1)
-
-            with self._frame_lock:
                 if main_bgr is not None:
-                    self._raw_main_bgr = main_bgr
-                    self._latest_raw_bgr = main_bgr
-                    self._main_connected = True
-                    if enc_main is not None:
-                        self._latest_main_mjpeg = enc_main
-                        self._latest_mjpeg = enc_main
-                        self._main_seq += 1
-                        self._main_cond.notify_all()
-                else:
-                    self._main_connected = False
+                    role_lbl = "NAV +10 COURSE" if main_is_forward else f"GIMBAL {cur_gimbal:.0f}"
+                    hud_main = (
+                        f"MAIN {role_lbl} [{mode_label}] | {model_badge} | "
+                        f"{self._main_fps:.1f} FPS | obs: {len(draw_main_dets)}"
+                    )
+                    ann_main = self._draw_detections_and_hud(
+                        main_bgr,
+                        draw_main_dets,
+                        hud_main,
+                        box_color=(238, 211, 34),
+                        tag_bg=(96, 52, 18),
+                        draw_nadir_reticle=False,
+                        forward_guard=fwd_guard_obj if main_is_forward else None,
+                    )
+                    ok_m, jpg_m = cv2.imencode(".jpg", ann_main, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if ok_m:
+                        enc_main = jpg_m.tobytes()
+                        main_frames += 1
 
                 if opt_bgr is not None:
-                    self._raw_opt_bgr = opt_bgr
-                    if main_bgr is None:
-                        self._latest_raw_bgr = opt_bgr
-                    self._opt_connected = True
-                    if enc_opt is not None:
-                        self._latest_opt_mjpeg = enc_opt
-                        self._opt_seq += 1
-                        self._opt_cond.notify_all()
-                else:
-                    self._opt_connected = False
+                    opt_bgr = _ensure_bgr(opt_bgr)
+                    hud_opt = (
+                        f"OPT -90 TRASH SCANNER [{mode_label}] | {model_badge} | "
+                        f"{self._opt_fps:.1f} FPS | {cur_yolo_ms:.0f}ms | trash: {len(draw_opt_dets)}"
+                    )
+                    ann_opt = self._draw_detections_and_hud(
+                        opt_bgr,
+                        draw_opt_dets,
+                        hud_opt,
+                        box_color=(129, 225, 45),
+                        tag_bg=(38, 86, 18),
+                        draw_nadir_reticle=True,
+                    )
+                    ok_o, jpg_o = cv2.imencode(".jpg", ann_opt, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                    if ok_o:
+                        enc_opt = jpg_o.tobytes()
+                        opt_frames += 1
 
-                self._stream_connected = self._main_connected or self._opt_connected
+                now = time.monotonic()
+                if now - t_fps >= 1.2:
+                    dt_win = now - t_fps
+                    self._main_fps = round(main_frames / dt_win, 1) if main_bgr is not None else 0.0
+                    self._opt_fps = round(opt_frames / dt_win, 1) if opt_bgr is not None else 0.0
+                    self._vision_fps = self._main_fps if self._main_fps > 0 else self._opt_fps
+                    main_frames = 0
+                    opt_frames = 0
+                    t_fps = now
+                elif self._main_fps == 0.0 and main_frames >= 2 and (now - t_fps) >= 0.1:
+                    self._main_fps = round(main_frames / (now - t_fps), 1)
+                    self._vision_fps = self._main_fps
+                    if opt_frames >= 2:
+                        self._opt_fps = round(opt_frames / (now - t_fps), 1)
 
-            elapsed = time.monotonic() - t0
-            if elapsed < target_dt:
-                time.sleep(target_dt - elapsed)
+                with self._frame_lock:
+                    if main_bgr is not None:
+                        self._raw_main_bgr = main_bgr
+                        self._latest_raw_bgr = main_bgr
+                        self._main_connected = True
+                        if enc_main is not None:
+                            self._latest_main_mjpeg = enc_main
+                            self._latest_mjpeg = enc_main
+                            self._main_seq += 1
+                            self._main_cond.notify_all()
+                    else:
+                        self._main_connected = False
 
-        if rtsp_cap is not None:
-            rtsp_cap.release()
+                    if opt_bgr is not None:
+                        self._raw_opt_bgr = opt_bgr
+                        if main_bgr is None:
+                            self._latest_raw_bgr = opt_bgr
+                        self._opt_connected = True
+                        if enc_opt is not None:
+                            self._latest_opt_mjpeg = enc_opt
+                            self._opt_seq += 1
+                            self._opt_cond.notify_all()
+                    else:
+                        self._opt_connected = False
+
+                    self._stream_connected = self._main_connected or self._opt_connected
+
+                elapsed = time.monotonic() - t0
+                if elapsed < target_dt:
+                    time.sleep(target_dt - elapsed)
+        finally:
+            cam_pool.shutdown(wait=False)
 
     def _predict_single_frame(self, frame_bgr: Any, cam_name: str) -> Tuple[List[Dict[str, Any]], float]:
         model, is_ov = self._get_model()
@@ -2050,7 +2306,7 @@ expect {{
             )
             cv2.putText(
                 img,
-                "Async YOLO26 ready | /snapshot/main.jpg + RTSP :8554/MAIN",
+                "Async YOLO26 ready | /snapshot/main.jpg + /snapshot/opt.jpg",
                 (108, 286),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.52,

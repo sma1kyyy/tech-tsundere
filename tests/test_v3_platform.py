@@ -29,7 +29,15 @@ import numpy as np
 from ground_station.gui.sim_engine import PioneerSimulator
 from ground_station.gui.uplink_relay import UplinkRelayClient, normalize_server_url
 from ground_station.mapping.mapper import CameraModel
-from pioneer_kit.drone_agent import nose_to_sdk_offset, sdk_offset_to_nose
+from pioneer_kit.drone_agent import (
+    angle_diff_deg,
+    compute_cage_net_ahead_m,
+    compute_heading_to_point_deg,
+    compute_nudge_target,
+    normalize_start_pos,
+    nose_to_sdk_offset,
+    sdk_offset_to_nose,
+)
 
 
 class TestCameraModelV3(unittest.TestCase):
@@ -207,6 +215,134 @@ class TestPioneerSimulatorV3(unittest.TestCase):
         self.assertEqual(st_landed["mission_stage"], "idle")
         self.assertAlmostEqual(self.sim.z_m, 0.03, places=3)
 
+    def test_default_gimbal_and_status_parity_fields(self) -> None:
+        # По умолчанию передняя камера MAIN смотрит строго прямо по курсу (+10° = горизонт 0°)
+        self.assertAlmostEqual(self.sim.gimbal_deg, 10.0, places=4)
+        self.assertAlmostEqual(self.sim.target_gimbal_deg, 10.0, places=4)
+
+        st = self.sim.get_status()
+        self.assertAlmostEqual(st["gimbal_deg"], 10.0, places=4)
+        self.assertIs(st["no_mpph264_conflict"], True)
+        self.assertIs(st["main_shm_ready"], True)
+        self.assertIs(st["opt_shm_ready"], True)
+        self.assertIs(st["preflight_ready"], True)
+        self.assertEqual(st["preflight_blockers"], [])
+
+    def test_arbitrary_start_point_and_manual_obstacle_brake(self) -> None:
+        # 1. Произвольная точка старта не в центре клетки + проверка зажатия в [-0.85, +0.85] м
+        sp_res = self.sim.set_start_point(0.45, -0.35)
+        self.assertTrue(sp_res["ok"])
+        self.assertEqual(sp_res["start_nose"], [0.45, -0.35])
+
+        st_ground = self.sim.get_status()
+        self.assertEqual(st_ground["start_nose"], [0.45, -0.35])
+        self.assertEqual(st_ground["nose_position"], [0.45, -0.35, 0.03])
+        self.assertAlmostEqual(st_ground["net_ahead_m"], 1.05, places=3)
+
+        clamped_res = self.sim.set_start_point(1.45, -1.30)
+        self.assertEqual(clamped_res["start_nose"], [0.85, -0.85])
+
+        # 2. Взлёт с произвольной нецентральной точки (-0.40, +0.30) м
+        self.sim.set_start_point(-0.40, 0.30)
+        tk_res = self.sim.takeoff_hover(1.20)
+        self.assertTrue(tk_res["ok"])
+        self.assertEqual(tk_res["start_nose"], [-0.40, 0.30])
+        self.assertAlmostEqual(self.sim.fwd_m, -0.40, places=2)
+        self.assertAlmostEqual(self.sim.right_m, 0.30, places=2)
+
+        # 3. Шаг вперёд-вправо и немедленное торможение на месте по курсу камеры MAIN
+        nudge_res = self.sim.nudge(fwd_m=0.35, right_m=0.30, yaw_deg=20.0)
+        self.assertTrue(nudge_res["ok"])
+
+        brake_res = self.sim.obstacle_brake()
+        self.assertEqual(brake_res, {"ok": True, "braked": True})
+
+        st_braked = self.sim.get_status()
+        self.assertEqual(st_braked["fly_state"], "IN_SKY")
+        self.assertEqual(st_braked["velocity"], [0.0, 0.0, 0.0])
+        self.assertTrue(
+            any("🛑 Торможение на месте по курсу камеры MAIN" in line for line in st_braked["logs"]),
+            msg=f"Запись о торможении не найдена в логах: {st_braked['logs']}",
+        )
+        held_f, held_r, held_z = st_braked["nose_position"]
+        time.sleep(0.18)
+        st_hold = self.sim.get_status()
+        self.assertEqual(st_hold["fly_state"], "IN_SKY")
+        self.assertAlmostEqual(st_hold["nose_position"][0], held_f, delta=0.02)
+        self.assertAlmostEqual(st_hold["nose_position"][1], held_r, delta=0.02)
+        self.assertAlmostEqual(st_hold["nose_position"][2], held_z, delta=0.10)
+
+    def test_nose_first_mission_turn_in_place_and_obstacle_brake(self) -> None:
+        # Стартуем не из центра клетки (-0.30, -0.30) к боковой зоне (-0.30, +0.45):
+        # вектор смещения направлен строго вправо (+right -> курс -90° в FLU CCW)
+        res = self.sim.start_mission(
+            zones=[{"name": "Правый сектор", "fwd": -0.30, "right": 0.45}],
+            altitude_m=0.85,
+            hover_s=2.5,
+            gimbal_deg=10.0,
+            start_pos={"fwd": -0.30, "right": -0.30},
+            nose_first=True,
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["nose_first"])
+        self.assertEqual(res["start_nose"], [-0.30, -0.30])
+
+        # Во время активной миссии preflight_ready обязан быть False с понятной причиной блокировки
+        st_active = self.sim.get_status()
+        self.assertTrue(st_active["mission_active"])
+        self.assertFalse(st_active["preflight_ready"])
+        self.assertEqual(st_active["preflight_blockers"], ["Выполняется активная миссия"])
+
+        # Дожидаемся фазы разворота на месте и начала движения носом к зоне
+        saw_turn_stage = False
+        turn_xy_drift = 0.0
+        reached_forward_leg = False
+        deadline = time.monotonic() + 5.5
+        while time.monotonic() < deadline:
+            st = self.sim.get_status()
+            stage = st["mission_stage"]
+            if stage == "turn_zone_01":
+                saw_turn_stage = True
+                nf, nr, _ = st["nose_position"]
+                turn_xy_drift = max(turn_xy_drift, math.hypot(nf - (-0.30), nr - (-0.30)))
+            elif stage == "zone_01":
+                reached_forward_leg = True
+                break
+            time.sleep(0.04)
+
+        st_leg = self.sim.get_status()
+        logs_joined = "\n".join(st_leg["logs"])
+        self.assertTrue(saw_turn_stage or "Разворот на месте" in logs_joined)
+        self.assertLess(turn_xy_drift, 0.08, "Во время разворота на месте дрон не должен смещаться боком по XY")
+        self.assertTrue(reached_forward_leg, f"Не дождались перехода к полёту передом: stage={st_leg['mission_stage']}")
+        self.assertLess(
+            abs(angle_diff_deg(-90.0, st_leg["yaw_deg"])),
+            12.0,
+            msg=f"Ожидался разворот носом на -90°, получен yaw={st_leg['yaw_deg']}°",
+        )
+        self.assertIn("Полёт ПЕРЕДОМ [Правый сектор]", logs_joined)
+
+        # Даём дрону немного продвинуться по курсу и вызываем obstacle_brake() без аварийного падения
+        time.sleep(0.20)
+        brake_res = self.sim.obstacle_brake()
+        self.assertEqual(brake_res, {"ok": True, "braked": True})
+
+        st_braked = self.sim.get_status()
+        self.assertEqual(st_braked["fly_state"], "IN_SKY")
+        self.assertFalse(st_braked["mission_active"])
+        self.assertTrue(st_braked["preflight_ready"])
+        self.assertEqual(st_braked["preflight_blockers"], [])
+        self.assertTrue(any("🛑 Торможение на месте по курсу камеры MAIN" in line for line in st_braked["logs"]))
+
+        bf, br, bz = st_braked["nose_position"]
+        time.sleep(0.25)
+        st_after = self.sim.get_status()
+        self.assertEqual(st_after["fly_state"], "IN_SKY")
+        self.assertAlmostEqual(st_after["nose_position"][0], bf, delta=0.03)
+        self.assertAlmostEqual(st_after["nose_position"][1], br, delta=0.03)
+        self.assertAlmostEqual(st_after["nose_position"][2], bz, delta=0.05)
+        self.assertLess(st_after["nose_position"][1], 0.35, "После obstacle_brake() движение к зоне должно остановиться")
+
 
 class TestDroneAgentMathRoundTripV3(unittest.TestCase):
     """Проверка точности пересчёта координат носа дрона <-> FLU автопилота."""
@@ -244,6 +380,110 @@ class TestDroneAgentMathRoundTripV3(unittest.TestCase):
         dx_m135, dy_m135 = nose_to_sdk_offset(1.0, 0.0, -135.0)
         self.assertAlmostEqual(dx_m135, -s2, places=7)
         self.assertAlmostEqual(dy_m135, -s2, places=7)
+
+    def test_angle_diff_and_compute_heading_to_point_deg(self) -> None:
+        self.assertAlmostEqual(angle_diff_deg(0.0, 0.0), 0.0, places=7)
+        self.assertAlmostEqual(angle_diff_deg(25.0, -15.0), 40.0, places=7)
+        self.assertAlmostEqual(angle_diff_deg(-170.0, 170.0), 20.0, places=7)
+        self.assertAlmostEqual(angle_diff_deg(170.0, -170.0), -20.0, places=7)
+        self.assertAlmostEqual(angle_diff_deg(180.0, 0.0), 180.0, places=7)
+        self.assertAlmostEqual(angle_diff_deg(-180.0, 0.0), 180.0, places=7)
+        self.assertAlmostEqual(angle_diff_deg(540.0, 180.0), 0.0, places=7)
+
+        # Основные направления FLU: +X -> 0°, +Y (влево) -> +90°, -Y (вправо) -> -90°, -X -> +180°
+        self.assertAlmostEqual(compute_heading_to_point_deg(0.0, 0.0, 0.6, 0.0, -33.0), 0.0, places=7)
+        self.assertAlmostEqual(compute_heading_to_point_deg(0.0, 0.0, 0.0, 0.6, 0.0), 90.0, places=7)
+        self.assertAlmostEqual(compute_heading_to_point_deg(0.0, 0.0, 0.0, -0.6, 0.0), -90.0, places=7)
+        self.assertAlmostEqual(compute_heading_to_point_deg(0.0, 0.0, -0.6, 0.0, 0.0), 180.0, places=7)
+        self.assertAlmostEqual(compute_heading_to_point_deg(0.2, -0.3, 0.7, 0.2, 0.0), 45.0, places=7)
+
+        # При микроскопическом шаге (< 0.06 м) сохраняется нормализованный fallback_yaw_deg
+        self.assertAlmostEqual(compute_heading_to_point_deg(1.0, 2.0, 1.02, 2.02, -195.0), 165.0, places=7)
+
+    def test_compute_cage_net_ahead_m(self) -> None:
+        # Из центра клетки 3.0 x 3.0 м (half_cage_m = 1.50 м)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.0, 0.0, 0.0), 1.50, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.0, 0.0, 90.0), 1.50, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.0, 0.0, -90.0), 1.50, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.0, 0.0, 180.0), 1.50, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.0, 0.0, 45.0), round(1.50 * math.sqrt(2.0), 3), places=3)
+
+        # Из смещённой точки (fwd=+0.65 м, right=-0.40 м):
+        # вперёд (0°) -> 0.85 м, назад (180°) -> 2.15 м, влево (+90° к right=-1.50) -> 1.10 м, вправо (-90° к right=+1.50) -> 1.90 м
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.65, -0.40, 0.0), 0.85, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.65, -0.40, 180.0), 2.15, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.65, -0.40, 90.0), 1.10, places=3)
+        self.assertAlmostEqual(compute_cage_net_ahead_m(0.65, -0.40, -90.0), 1.90, places=3)
+
+        # Зажатие минимума при выходе к самой сетке
+        self.assertAlmostEqual(compute_cage_net_ahead_m(1.60, 0.0, 0.0), 0.05, places=3)
+
+    def test_normalize_start_pos(self) -> None:
+        self.assertEqual(normalize_start_pos(None, default=(0.25, -0.35)), (0.25, -0.35))
+        self.assertEqual(normalize_start_pos({"fwd": 0.42, "right": -0.38}), (0.42, -0.38))
+        self.assertEqual(normalize_start_pos({"x": -0.30, "y": 0.55}), (0.55, -0.30))
+        self.assertEqual(normalize_start_pos([1.40, -1.25]), (0.85, -0.85))
+        self.assertEqual(normalize_start_pos((-0.90, 0.90), max_offset_m=0.50), (-0.50, 0.50))
+
+        with self.assertRaises(ValueError):
+            normalize_start_pos("invalid")
+        with self.assertRaises(ValueError):
+            normalize_start_pos([0.1])
+
+    def test_compute_nudge_target_with_arbitrary_cage_center(self) -> None:
+        # Произвольный центр клетки в SDK LPS: cage_center=(10.0, -5.0, 0.10), курс клетки cage_yaw0_deg=90.0°.
+        # Пусть дрон стартовал НЕ в центре клетки: start_nose=(+0.55, -0.55) м относительно центра клетки.
+        cage_center = (10.0, -5.0, 0.10)
+        cage_yaw0 = 90.0
+        sdx, sdy = nose_to_sdk_offset(0.55, -0.55, cage_yaw0)
+        home = (cage_center[0] + sdx, cage_center[1] + sdy, cage_center[2])
+        cur_pos = (home[0], home[1], cage_center[2] + 1.25)
+
+        # 1. Шаг к ближней стенке (+0.35 вперёд, -0.35 влево) обязан зажаться на ±0.70 м от cage_center (а не от home!)
+        near_wall = compute_nudge_target(
+            cur_pos=cur_pos,
+            home=home,
+            cur_yaw_deg=90.0,
+            yaw0_deg=90.0,
+            fwd_m=0.35,
+            right_m=-0.35,
+            up_m=1.10,
+            yaw_deg=40.0,
+            cage_center=cage_center,
+            cage_yaw0_deg=cage_yaw0,
+        )
+        tx, ty, tz = near_wall["target"]
+        cfwd, cright = sdk_offset_to_nose(tx - cage_center[0], ty - cage_center[1], cage_yaw0)
+        self.assertAlmostEqual(cfwd, 0.70, places=3)
+        self.assertAlmostEqual(cright, -0.70, places=3)
+        # Высота зажата в [0.65, 2.00] над полом cage_center[2]=0.10 (единичный шаг Z ограничен 0.30 м -> 1.25+0.30=1.55)
+        self.assertAlmostEqual(tz, cage_center[2] + 1.55, places=3)
+        # Шаг курса зажат до +25.0° -> 90.0 + 25.0 = 115.0°
+        self.assertAlmostEqual(near_wall["yaw0_deg"], 115.0, places=4)
+
+        # 2. Серия шагов в противоположную сторону клетки (назад и вправо через центр клетки)
+        # должна свободно проходить дальше 0.70 м от home вплоть до (-0.70, +0.70) м относительно cage_center
+        pos = cur_pos
+        for _ in range(5):
+            plan = compute_nudge_target(
+                cur_pos=pos,
+                home=home,
+                cur_yaw_deg=90.0,
+                yaw0_deg=90.0,
+                fwd_m=-0.35,
+                right_m=0.35,
+                up_m=-0.30,
+                yaw_deg=0.0,
+                cage_center=cage_center,
+                cage_yaw0_deg=cage_yaw0,
+            )
+            pos = plan["target"]
+
+        opp_fwd, opp_right = sdk_offset_to_nose(pos[0] - cage_center[0], pos[1] - cage_center[1], cage_yaw0)
+        self.assertAlmostEqual(opp_fwd, -0.70, places=3)
+        self.assertAlmostEqual(opp_right, 0.70, places=3)
+        self.assertAlmostEqual(pos[2], cage_center[2] + 0.65, places=3)
+        self.assertGreater(math.hypot(pos[0] - home[0], pos[1] - home[1]), 1.50)
 
 
 class TestUplinkRelayV3(unittest.TestCase):
