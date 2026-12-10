@@ -1838,7 +1838,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
 
           <label class="field" style="margin-bottom:10px;">
             <span>Удалённый облачный сервер (Tailscale Funnel / Relay URL)</span>
-            <input type="text" id="relayUrlInput" value="https://miwifi-rd04-srv.tail9832cb.ts.net" class="mono">
+            <input type="text" id="relayUrlInput" value="http://miwifi-rd04-srv.tail9832cb.ts.net:8080" class="mono">
           </label>
 
           <div class="row" style="margin-bottom:10px;">

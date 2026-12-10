@@ -591,6 +591,8 @@ class DroneBridge:
         with self._relay_cmd_cond:
             self._relay_last_ts = time.time()
             if isinstance(raw_status, dict):
+                if self.sim_enabled:
+                    self.sim_enabled = False
                 st_copy = dict(raw_status)
                 st_copy["source"] = "relay"
                 self._relay_status = st_copy
