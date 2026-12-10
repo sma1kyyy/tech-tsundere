@@ -1,0 +1,215 @@
+{
+  "project": {
+    "repository": "https://github.com/sma1kyyy/tech-tsundere",
+    "competition": "Технологический суверенитет 2026 (Сириус)",
+    "track": "Беспилотные технологии",
+    "case": "Обнаружение и картографирование мусора",
+    "team": "Цундере",
+    "branding_constraints": [
+      "Do NOT use invented names such as EcoScout",
+      "Do NOT add team role tables; focus strictly on technical engineering and case execution"
+    ]
+  },
+  "hardware_and_environment": {
+    "uav_model": "Geoscan Pioneer Mini 2",
+    "soc": "Rockchip RK3576 (8-core ARM64, 4 GB RAM, 6 TOPS NPU, 32 GB eMMC)",
+    "os": "PioneerOS (Ubuntu 24.04 ARM64)",
+    "sdk": "pioneer_sdk2==0.16.1",
+    "drone_ip": "10.42.0.1",
+    "autopilot_tcp_port": 20556,
+    "onboard_agent_port": 8866,
+    "reserved_system_port_do_not_use": 8766,
+    "cage_dimensions_m": [3.0, 3.0, 3.0],
+    "max_allowed_altitude_m": 2.5,
+    "software_safety_limits": {
+      "max_xy_guard_m": 1.0,
+      "max_z_guard_m": 2.2,
+      "zone_max_offset_m": 0.6,
+      "default_ui_zone_offset_m": 0.5,
+      "cruise_speed_mps": 0.25,
+      "soft_land_stage_z_m": 0.55,
+      "soft_land_speed_mps": 0.25,
+      "min_takeoff_battery_v": 7.5
+    },
+    "cameras": {
+      "MAIN": {
+        "sdk_enum": "CameraType.MAIN",
+        "sensor": "OV13B10 (13 MP color)",
+        "v4l2_device": "/dev/video44",
+        "shm_socket": "/tmp/maincamera",
+        "stream_resolution_px": [1080, 720],
+        "fov_h_deg": 70.0,
+        "gimbal_range_deg": [-80, 30],
+        "gimbal_convention": "-80 = 90 deg straight down (nadir), 0 = 10 deg below horizon, +10 = 0 deg horizon, +30 = 20 deg above horizon; depression_deg = 10.0 - gimbal_deg",
+        "critical_servo_invariant": "ALWAYS pass int(round(angle)) to ServoCamera.set_angle(); passing float sends '-80.0 0' to /tmp/servo.sock which /usr/bin/pwm-servo rejects with Invalid numbers! Also stop servo-rc-trigger.service and maintain 2.5 Hz ServoPriority.HIGH heartbeat."
+      },
+      "OPT": {
+        "sdk_enum": "CameraType.OPT",
+        "sensor": "OV9281 (global shutter monochrome)",
+        "v4l2_device": "/dev/video47",
+        "shm_socket": "/tmp/optcamera",
+        "stream_resolution_px": [1280, 800],
+        "fov_h_deg": 84.0,
+        "fixed_gimbal_deg": -90.0,
+        "critical_encoder_invariant": "Serve OPT via HTTP JPEG/MJPEG only; do NOT push OPT to ImageViewer().imshow() to avoid RK3576 mpph264enc hardware encoder contention."
+      }
+    },
+    "cloud_gpu_server": {
+      "tailscale_hostname": "miwifi-rd04-srv.tail9832cb.ts.net",
+      "tailscale_ip": "100.74.154.125",
+      "os": "Fedora Linux 43 x86_64 (SELinux Enforcing, firewalld port 8080/tcp open)",
+      "cpu": "AMD Ryzen 7 4800H (8 cores / 16 threads)",
+      "gpu": "NVIDIA GeForce RTX 2060 (6 GB VRAM, CUDA, ~30-40 ms per frame on yolo26x.pt)",
+      "install_dir": "/opt/tech-tsundere",
+      "systemd_units": [
+        "tech-tsundere.service",
+        "tech-tsundere-tunnel.service"
+      ]
+    }
+  },
+  "coordinate_transforms": {
+    "pioneer_sdk_local_frame": "FLU at yaw=0: +X forward (nose), +Y left, +Z up, +yaw counter-clockwise (deg)",
+    "ui_nose_frame": "fwd_m (+ forward along front camera, - backward), right_m (+ right of nose, - left of nose)",
+    "nose_to_sdk_offset_formula": {
+      "body_x": "fwd_m",
+      "body_y": "-right_m",
+      "dx": "body_x * cos(radians(yaw0_deg)) - body_y * sin(radians(yaw0_deg))",
+      "dy": "body_x * sin(radians(yaw0_deg)) + body_y * cos(radians(yaw0_deg))"
+    },
+    "opt_takeoff_zeroing_invariant": "NavSystem.OPT resets local (X, Y) on TAKEOFF. Record ground_z before arm, but lock home=(air_x, air_y, ground_z) and yaw0 AFTER FlyState.IN_SKY settles."
+  },
+  "onboard_agent_api_port_8866": {
+    "GET /status": {
+      "agent_version": "v3-dualcam-softland",
+      "soft_land": true,
+      "servo_int_fix": true,
+      "fly_state": "ON_LAND | ARMED | IN_SKY",
+      "battery_v": 8.26,
+      "battery_temp_c": 28.0,
+      "nav_system": "OPT",
+      "nav_status": "OK",
+      "position": [0.03, 0.01, 1.3],
+      "rel_position": [0.0, 0.0, 1.27],
+      "nose_position": [0.0, 0.0, 1.27],
+      "orientation": [0.1, -0.2, 0.0],
+      "velocity": [0.0, 0.0, 0.0],
+      "yaw_deg": 0.0,
+      "yaw0_deg": 0.0,
+      "dist_m": 1.28,
+      "gimbal_deg": -80.0,
+      "servo_ok": true,
+      "servo_holds": 120,
+      "camera_ok": true,
+      "camera_fps": 20.1,
+      "opt_camera_ok": true,
+      "opt_camera_fps": 56.4,
+      "mission_active": false,
+      "manual_hover_active": false,
+      "mission_stage": "idle | preflight | takeoff | zone_01 | return_center | manual_hover | soft_landing | complete | stopped | error",
+      "current_zone": "Центр",
+      "zones_done": 1,
+      "zones_total": 5,
+      "last_error": "",
+      "last_run_id": "20261210_090500_123456",
+      "logs": ["[12:05:00] ..."]
+    },
+    "GET /snapshot/main.jpg": "image/jpeg (1080x720)",
+    "GET /snapshot/opt.jpg": "image/jpeg (1280x800)",
+    "GET /stream/main.mjpeg": "multipart/x-mixed-replace; boundary=frame",
+    "GET /stream/opt.mjpeg": "multipart/x-mixed-replace; boundary=frame",
+    "GET /runs": {"ok": true, "runs": [{"run": "20261210_...", "files": ["run.json", "frame_001.jpg", "opt_001.jpg"]}]},
+    "GET /runs/<run_id>/<filename>": "binary file from ~/workspace/pioneer_kit/outbox/<run_id>/",
+    "POST /gimbal": {"request": {"angle": -80}, "response": {"ok": true, "angle": -80.0, "servo_ok": true}},
+    "POST /gimbal/sweep": {"request": {}, "response": {"ok": true, "sweeping": true}},
+    "POST /flight/takeoff": {"request": {"altitude_m": 1.2}, "response": {"ok": true, "started": true, "altitude_m": 1.2}},
+    "POST /flight/nudge": {"request": {"fwd_m": 0.25, "right_m": 0.0, "up_m": 0.0, "yaw_deg": 0.0}},
+    "POST /mission/start": {
+      "request": {
+        "zones": [{"id": "C", "name": "Центр", "fwd": 0.0, "right": 0.0}],
+        "altitude_m": 1.3,
+        "hover_s": 2.5,
+        "gimbal_deg": -80
+      }
+    },
+    "POST /mission/stop": {"request": {}, "response": {"ok": true, "message": "Soft landing triggered"}}
+  },
+  "web_and_cloud_server_api_port_8080": {
+    "GET /": "Mission Control V3 SPA (ground_station/gui/ui_template.py)",
+    "GET /stream/main": "Annotated MAIN camera MJPEG stream with live YOLO26 HUD",
+    "GET /stream/opt": "Annotated OPT (-90 deg nadir) camera MJPEG stream with reticle & YOLO26 HUD",
+    "GET /api/live/state": "Combined mode (direct|relay|simulator|offline), drone status, relay metrics, public_urls, and dual-cam YOLO26 vision state",
+    "GET /api/wifi/current": "Effective Wi-Fi status (automatically reflects field MacBook Wi-Fi when Mac relay is connected)",
+    "GET /api/wifi/scan": "Effective Wi-Fi network list (queries MacBook CoreWLAN over relay when connected; ?force=1 triggers live rescan)",
+    "POST /api/wifi/connect": {"ssid": "PMINI2-...", "password": "<WIFI_PASS>"},
+    "POST /api/drone/connect": {"host": "10.42.0.1", "ssh_user": "pioneermini", "ssh_pass": "<SSH_PASS>"},
+    "POST /api/relay/push": {
+      "description": "Field Mac UplinkRelayClient -> Cloud GPU server push (~8-10 Hz)",
+      "request": {
+        "drone_host": "10.42.0.1",
+        "drone_port": 8866,
+        "timestamp": 1796893000.0,
+        "status": "dict from drone /status or null",
+        "main_b64": "base64 JPEG (compressed to 640px width for fast LTE upload)",
+        "opt_b64": "base64 JPEG (compressed to 640px width for fast LTE upload)",
+        "host_wifi_current": "dict from Mac get_current_wifi_info()",
+        "host_wifi_networks": "list from Mac scan_wifi_networks()",
+        "cmd_results": [{"id": "abc123", "ok": true, "response": {}}]
+      },
+      "response": {
+        "ok": true,
+        "commands": [
+          {"id": "abc123", "method": "POST", "path": "/gimbal | /mission/start | /host/wifi/scan | /host/wifi/connect | /host/drone/connect", "payload": {}}
+        ]
+      }
+    },
+    "POST /api/vision/config": {
+      "enabled": true,
+      "target": "main | opt | both",
+      "weights": "yolo26x.pt | yolo26n.pt",
+      "device": "cuda:0 | mps | intel:npu | openvino:cpu | cpu | auto",
+      "conf": 0.3,
+      "trash_only": false,
+      "auto_pin": true
+    },
+    "POST /api/vision/pin": {"camera": "auto | main | opt"},
+    "GET /api/vision/export.geojson": "GeoJSON FeatureCollection of deduplicated pinned waste items",
+    "GET /api/vision/export.csv": "CSV table of deduplicated pinned waste items",
+    "POST /api/stitch": {"run": "<run_id>"},
+    "POST /api/detect": {"run": "<run_id>", "weights": "yolo26x.pt", "device": "auto", "mode": "auto"},
+    "POST /api/calibration/gsd": {"altitude_m": 1.5, "gimbal_deg": -80.0},
+    "POST /api/studio/extract": {"video": "path.mp4", "out": "datasets/raw_frames", "min_sharpness": 120.0, "min_diff": 12.0, "stride": 10}
+  },
+  "data_artifacts_schemas": {
+    "run_json": {
+      "path": "pioneer_kit/received/<run_id>/run.json",
+      "fields": ["mode", "stage", "finished", "capture_complete", "latest", "frames"],
+      "frame_item": {
+        "file": "frame_001.jpg",
+        "opt_file": "opt_001.jpg",
+        "sha256": "hex",
+        "zone": "Центр",
+        "nose_target_m": [0.0, 0.0, 1.3],
+        "target_room_m": [0.0, 0.0, 1.3],
+        "position_m": [0.03, 0.01, 1.31],
+        "time": 1796893000.0
+      }
+    },
+    "mosaic_json": {
+      "path": "pioneer_kit/received/<run_id>/mosaic.json",
+      "fields": ["reference_frame", "frame_size_px", "offset_px", "mosaic_size_px", "frames", "reference_target_room_m"]
+    },
+    "detections_json": {
+      "path": "pioneer_kit/received/<run_id>/detections.json",
+      "fields": ["run", "mode", "model", "device", "inference_ms_total", "altitude_m", "camera", "items", "geojson"],
+      "item": {
+        "id": 1,
+        "class_name": "bottle",
+        "x_m": 0.214,
+        "y_m": -0.474,
+        "confidence": 0.91,
+        "observations": 3,
+        "crop_icon": "crops/item_001.jpg"
+      }
+    }
+  }
+}
