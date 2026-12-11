@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#d5d2cb">
+  <meta name="theme-color" content="#163d34">
   <title>Пионер Мини 2 — полёт и карта находок</title>
   <meta name="description" content="Подключение дрона, управление полётом, поиск мусора и карта находок.">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="css/app.css">
-  <link rel="stylesheet" href="css/quiet.css">
+  <link rel="stylesheet" href="css/quiet.css?v=station-1">
 </head>
 <body>
 
@@ -24,19 +24,13 @@
     <!-- ВЕРХНИЙ ТАКТИЧЕСКИЙ СТАТУС-БАР ТЕЛЕМЕТРИИ (проявляется только после посадки) -->
     <header id="top-bar" class="top-bar" aria-label="Телеметрия борта">
       <div class="tb-brand">
-        <span class="tb-pulse" id="tbPulse"></span>
-        <div class="tb-ident">
-          <span class="tb-code">TECH-TSUNDERE // КОМАНДА «ЦУНДЕРЕ»</span>
-          <span class="tb-model">Пионер Мини 2<span class="tb-sub"> · RK3576</span></span>
-        </div>
+        <span class="station-mark" aria-hidden="true"></span>
+        <span class="station-name">Цундере</span>
+        <span class="station-purpose">Наземная станция</span>
       </div>
-
-      <!-- Только состояние режима: никаких выдуманных метрик на главном экране -->
-      <div class="tb-telemetry">
-        <div class="tb-cell">
-          <span class="tb-k">РЕЖИМ</span>
-          <span class="tb-v" id="tbMode">Нет связи</span>
-        </div>
+      <div class="station-mode" role="status">
+        <span class="tb-pulse" id="tbPulse" aria-hidden="true"></span>
+        <span id="tbMode">Нет связи</span>
       </div>
 
       <div class="tb-actions">
@@ -52,7 +46,7 @@
           <span>ПОВТОР</span>
         </button>
         <button type="button" id="btnEmergencySoftLand" class="tb-btn tb-btn-danger" title="Посадить дрон · Esc">
-          <span>Посадка<span class="tb-sub"> [Esc]</span></span>
+          <span data-station-icon="land"></span>Посадка
         </button>
       </div>
     </header>
@@ -81,32 +75,35 @@
       </div>
     </aside>
 
-    <!-- ПОДСКАЗКА СЦЕНЫ И ИНДИКАТОР СКРОЛЛА (ненавязчивые микро-подписи после посадки) -->
-    <div id="stage-hint" class="stage-hint">
-      <span>Потяните, чтобы рассмотреть</span>
-    </div>
+    <section class="aircraft-caption" aria-labelledby="aircraft-title">
+      <div class="aircraft-heading">
+        <p>Геоскан</p>
+        <h1 id="aircraft-title">Пионер <span>Мини 2</span></h1>
+        <p class="aircraft-purpose">Съёмка участка и поиск мусора с воздуха.</p>
+        <a class="reconstruction-link" href="/3d"><span data-station-icon="layers"></span>3D-карта площадки</a>
+      </div>
+      <dl class="aircraft-sensors">
+        <div><dt>Передняя камера</dt><dd>OV13B10</dd></div>
+        <div><dt>Нижняя камера</dt><dd>OV9281</dd></div>
+      </dl>
+    </section>
+    <p class="orbit-hint"><span data-station-icon="sim"></span>Потяните, чтобы повернуть модель</p>
 
-    <!-- НИЖНИЙ ДОК: только то, что нужно по задаче (поиск и картографирование мусора).
-         Остальные узлы (связь, надир-камера, телеметрия) доступны прямо на дроне: наведение → карточка. -->
     <nav id="quick-dock" class="quick-dock" aria-label="Основные разделы станции">
-      <button type="button" class="qd-item" data-hotspot="power_link" title="Подключение к дрону и проверка связи">
-        <span class="qd-lbl">Связь</span>
+      <button type="button" class="qd-item qd-reset is-active" id="btnResetCamera" title="Обзор · 0" aria-pressed="true">
+        <span data-station-icon="sim"></span><span class="qd-lbl">Обзор</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="cam_main" title="Камера · 2">
-        <span class="qd-key">02</span>
-        <span class="qd-lbl">Камера</span>
+      <button type="button" class="qd-item" data-hotspot="power_link" title="Связь · 1" aria-pressed="false">
+        <span data-station-icon="wifi"></span><span class="qd-lbl">Связь</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="motors_front" title="Полёт и поиск · 4">
-        <span class="qd-key">04</span>
-        <span class="qd-lbl">Поиск</span>
+      <button type="button" class="qd-item" data-hotspot="cam_main" title="Камера · 2" aria-pressed="false">
+        <span data-station-icon="cam"></span><span class="qd-lbl">Камера</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="rk3576_core" title="Карта · 6">
-        <span class="qd-key">06</span>
-        <span class="qd-lbl">Карта</span>
+      <button type="button" class="qd-item" data-hotspot="motors_front" title="Полёт и поиск · 4" aria-pressed="false">
+        <span data-station-icon="radar"></span><span class="qd-lbl">Поиск</span>
       </button>
-      <button type="button" class="qd-item qd-reset" id="btnResetCamera" title="Обзор · 0">
-        <span class="qd-key">00</span>
-        <span class="qd-lbl">Обзор</span>
+      <button type="button" class="qd-item" data-hotspot="rk3576_core" title="Карта находок · 6" aria-pressed="false">
+        <span data-station-icon="layers"></span><span class="qd-lbl">Карта</span>
       </button>
     </nav>
   </div>
@@ -122,25 +119,32 @@
   <!-- ПРОДУКТОВАЯ И ИНЖЕНЕРНАЯ БАЗА АРХИТЕКТУРЫ (Scroll-Driven 3D Exploded View) -->
   <main id="architecture-showcase" class="arch-showcase">
     <div class="arch-container">
-      <p class="about-label">О проекте</p>
-      <h1>Поиск мусора с воздуха</h1>
-      <p class="about-lede">Камеры показывают участок, модель распознаёт предметы, станция собирает карту находок. Доступны ручное управление и автоматический поиск.</p>
-      <div class="about-grid">
-        <section><span>01 / Съёмка</span><h2>Две камеры</h2><p>Передняя помогает выбирать направление. Нижняя снимает землю для распознавания и карты.</p></section>
-        <section><span>02 / Обработка</span><h2>Офлайн YOLO</h2><p>Модель различает пластик, металл, бумагу и прочее. Демо показывает обработку сохранённых кадров и видео команды.</p></section>
-        <section><span>03 / Результат</span><h2>Карта находок</h2><p>Снимки и обнаружения можно изучить на карте и выгрузить в GeoJSON или CSV.</p></section>
+      <div class="about-intro">
+        <div>
+          <a href="#stage" id="btnBackToStage" class="about-back">← К станции</a>
+          <h2 tabindex="-1" id="project-title">Поиск мусора с воздуха</h2>
+          <p class="about-lede">Две камеры снимают участок. Модель распознаёт предметы, а станция отмечает находки на карте. Облёт можно вести вручную или автоматически.</p>
+        </div>
+        <figure class="field-frame">
+          <img src="assets/field-detection.webp" width="960" height="544" loading="lazy" alt="Вид на площадку с борта. Цветные рамки отмечают обнаруженные предметы.">
+          <figcaption>Распознавание в полёте <span>Из записи команды</span></figcaption>
+        </figure>
       </div>
-      <p class="about-note">Сейчас дрон недоступен. Полёт и камеры в демонстрации воспроизводятся по сохранённым материалам; управление реальным бортом здесь не проверяется.</p>
+      <div class="about-grid">
+        <section><span>01 / Съёмка</span><h3>Две камеры</h3><p>Передняя помогает выбирать направление. Нижняя снимает землю для распознавания и карты.</p></section>
+        <section><span>02 / Обработка</span><h3>Офлайн YOLO</h3><p>Модель различает пластик, металл, бумагу и прочее. Демо показывает обработку сохранённых кадров и видео команды.</p></section>
+        <section><span>03 / Результат</span><h3>Карта находок</h3><p>Снимки и обнаружения можно изучить на карте и выгрузить в GeoJSON или CSV.</p></section>
+      </div>
+      <p class="about-note">В деморежиме станция показывает полёт и камеры по сохранённым материалам команды.</p>
       <div class="about-links">
         <a class="about-link" href="https://t.me/sma1kyyy" target="_blank" rel="noopener noreferrer"><span id="telegramQr" aria-label="QR-код Telegram"></span><span>Связаться<small>Telegram ↗</small></span></a>
         <a class="about-link" href="https://github.com/sma1kyyy/tech-tsundere" target="_blank" rel="noopener noreferrer"><span id="githubQr" aria-label="QR-код репозитория"></span><span>Код проекта<small>GitHub ↗</small></span></a>
         <a class="about-link" href="#stage" id="siteQrLink"><span id="siteQr" aria-hidden="true"></span><span>Этот сайт<small id="siteQrLabel">Открыть на другом устройстве</small></span></a>
       </div>
-      <a href="#stage" id="btnBackToStage" class="about-back">Вернуться к дрону</a>
     </div>
   </main>
 
-  <script type="module" src="js/app.js?v=web-final-4"></script>
+  <script type="module" src="js/app.js?v=station-1"></script>
   <script type="module" src="js/qr_links.js"></script>
 </body>
 </html>

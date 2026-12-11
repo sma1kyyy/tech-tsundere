@@ -7,109 +7,136 @@
 <link rel="stylesheet" href="/fonts/fonts.css">
 <style>
   :root {
-    --bg: #ECEAE4;
-    --panel: rgba(250, 249, 246, 0.92);
-    --ink: #1C1B18;
-    --ink-2: #56534B;
-    --ink-3: #858076;
-    --line: rgba(28, 27, 24, 0.12);
-    --accent: #C9501D;
-    --ok: #2E7D52;
-    --cyan: #2C6E86;
-    --sans: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+    --bg: #e7eee6;
+    --panel: #fbfcf8;
+    --ink: #19382f;
+    --ink-2: #3e5a4d;
+    --ink-3: #566d60;
+    --line: #cbd9ce;
+    --accent: #934a2e;
+    --ok: #2e7d52;
+    --sans: 'Manrope', system-ui, sans-serif;
     --mono: 'IBM Plex Mono', ui-monospace, monospace;
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--sans); }
-  #canvas3d { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
-  #canvas3d:active { cursor: grabbing; }
-
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    height: 100dvh;
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) clamp(315px, 28vw, 430px);
+    background: var(--bg);
+    color: var(--ink);
+    font: 14px/1.45 var(--sans);
+  }
   .topbar {
-    position: fixed; top: 0; left: 0; right: 0; height: 54px;
-    padding: 0 22px; display: flex; align-items: center; gap: 18px;
-    background: linear-gradient(to bottom, rgba(236, 234, 228, 0.94), rgba(236, 234, 228, 0));
-    z-index: 10; pointer-events: none;
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px clamp(16px, 3vw, 48px);
+    background: #163d34;
+    color: #f4f7ed;
   }
-  .topbar > * { pointer-events: auto; }
-  .brand { font-size: 13px; font-weight: 700; letter-spacing: .02em; display: flex; align-items: center; gap: 10px; }
-  .brand a { color: var(--ink-2); text-decoration: none; font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
-  .brand a:hover { color: var(--ink); border-color: var(--ink); }
-  .spacer { flex: 1; }
+  .brand, .flight-actions { display: flex; align-items: center; gap: 12px; }
+  .brand a { color: #d3e4d7; text-decoration: none; padding: 10px 0; }
+  .brand a:hover { text-decoration: underline; }
+  .brand h1 { margin: 0; border-left: 1px solid #6c8377; padding-left: 14px; font-size: clamp(17px, 1.65vw, 27px); letter-spacing: -.04em; }
+  .flight-actions { gap: 6px; }
   .btn {
-    background: transparent; border: 0; border-bottom: 1px solid rgba(28,27,24,.24);
-    color: var(--ink); font: 600 11.5px/1 var(--sans); letter-spacing: .04em;
-    padding: 7px 2px; cursor: pointer; transition: color .15s, border-color .15s;
+    background: #e7eee6; color: var(--ink); border: 0; border-radius: 6px;
+    padding: 8px 13px; font: 600 13px/1.3 var(--sans); text-decoration: none; cursor: pointer;
   }
-  .btn:hover { color: var(--accent); border-color: var(--accent); }
-  .btn-accent { color: var(--accent); border-color: var(--accent); }
-  .btn-ok { color: var(--ok); border-color: var(--ok); }
-  .btn:disabled { opacity: .4; cursor: default; }
-
-  .panel {
-    position: fixed; top: 64px; right: 20px; width: 320px; max-height: calc(100vh - 86px);
-    overflow-y: auto; background: var(--panel); border-radius: 6px;
-    box-shadow: 0 2px 6px rgba(28,27,24,.07), 0 22px 54px -20px rgba(28,27,24,.28);
-    padding: 16px 18px; z-index: 10; display: flex; flex-direction: column; gap: 14px;
+  .btn:hover { background: #d6e4d7; }
+  .flight-actions .btn { min-height: 42px; background: #2c5245; color: white; }
+  .flight-actions .btn:hover { background: #426a5a; }
+  .flight-actions .btn-ok { background: #f0bf6a; color: #23392d; }
+  .flight-actions .btn-ok:hover { background: #ffce7e; }
+  .flight-actions .btn-accent { border: 1px solid #779082; background: transparent; }
+  .btn:disabled { opacity: .48; cursor: default; }
+  :focus-visible { outline: 3px solid #aa7328; outline-offset: 2px; }
+  .scene-view { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  #canvas3d { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  #canvas3d:active { cursor: grabbing; }
+  .view-tools {
+    position: absolute; top: 16px; left: 16px; display: flex; padding: 3px; align-items: stretch;
+    border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
   }
-  .sec-title { font: 600 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
-  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
-  .kv .k { font: 500 9.5px/1.2 var(--mono); color: var(--ink-3); text-transform: uppercase; }
-  .kv .v { font: 600 12.5px/1.35 var(--mono); color: var(--ink); margin-top: 2px; }
-  .walls-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .w-pill {
-    font: 600 10px/1 var(--mono); text-align: center; padding: 6px 4px;
-    border-bottom: 2px solid var(--line); color: var(--ink-3);
-  }
+  .view-tools button { min-width: 40px; min-height: 38px; border: none; background: none; color: var(--ink); cursor: pointer; font: 600 18px var(--sans); }
+  .view-tools button:hover { background: #e5eee4; border-radius: 5px; }
+  .view-tools button:last-child { padding: 0 12px; border-left: 1px solid var(--line); font-size: 13px; }
+  .legend { position: absolute; bottom: 12px; left: 16px; display: flex; gap: 14px; color: var(--ink-2); font-size: 12px; background: #eef4edeb; padding: 5px 8px; border-radius: 6px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+  .panel { overflow-y: auto; overscroll-behavior: contain; padding: 20px clamp(16px, 2vw, 32px); background: var(--panel); border-left: 1px solid var(--line); }
+  .panel > div + div { border-top: 1px solid var(--line); padding-top: 17px; margin-top: 17px; }
+  .sec-title { display: block; margin: 0 0 9px; font: 650 16px/1.3 var(--sans); letter-spacing: -.025em; }
+  .run-select { width: 100%; padding: 9px; font: inherit; background: #edf3eb; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); }
+  .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+  .kv .k { color: var(--ink-3); font-size: 12px; }
+  .kv .v { font: 600 13px/1.45 var(--mono); overflow-wrap: anywhere; }
+  .walls-row { display: grid; grid-template-columns: repeat(4,1fr); gap: 7px; }
+  .w-pill { font-size: 12px; padding: 4px; border-bottom: 2px solid var(--line); }
   .w-pill.is-ok { color: var(--ok); border-color: var(--ok); }
-  .row-actions { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
-  .run-select {
-    width: 100%; font: 500 11.5px/1.3 var(--mono); color: var(--ink);
-    background: rgba(28,27,24,.04); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px;
-  }
-  .trash-list { display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto; }
-  .trash-item {
-    display: flex; align-items: center; gap: 10px; padding: 6px 8px;
-    border-radius: 4px; background: rgba(28,27,24,.03); font-size: 12px; cursor: pointer;
-  }
-  .trash-item:hover { background: rgba(201,80,29,.08); }
-  .trash-item img { width: 34px; height: 34px; object-fit: cover; border-radius: 3px; background: #222; }
-  .trash-meta { display: flex; flex-direction: column; gap: 2px; }
-  .trash-meta b { font-size: 12px; font-weight: 600; }
-  .trash-meta span { font: 500 10px/1.2 var(--mono); color: var(--ink-2); }
-  .log-box {
-    font: 400 10px/1.45 var(--mono); color: var(--ink-2); max-height: 110px; overflow-y: auto;
-    border-top: 1px solid var(--line); padding-top: 8px; white-space: pre-wrap;
-  }
-  .legend {
-    position: fixed; bottom: 18px; left: 22px; z-index: 10;
-    display: flex; gap: 16px; font: 500 11px/1 var(--mono); color: var(--ink-2);
-  }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-  .toggles { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-2); }
-  .toggles label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .toggles, .row-actions { display: flex; gap: 6px 12px; flex-wrap: wrap; }
+  .toggles label { display: flex; align-items: center; gap: 3px; min-height: 32px; cursor: pointer; }
+  .toggles input { accent-color: var(--ok); }
+  .trash-list { display: grid; gap: 6px; }
+  .trash-item { display: flex; gap: 10px; align-items: center; padding: 6px; background: #edf2eb; border-radius: 5px; cursor: pointer; }
+  .trash-item img { width: 36px; height: 36px; object-fit: cover; }
+  .trash-meta { display: grid; }
+  .log-box { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); color: var(--ink-2); }
   @media (max-width: 780px) {
-    .panel { left: 12px; right: 12px; width: auto; top: auto; bottom: 12px; max-height: 46vh; }
-    .legend { display: none; }
+    body { grid-template: auto minmax(0, 1fr) min(37dvh, 360px) / minmax(0, 1fr); }
+    .topbar { flex-wrap: wrap; padding: 8px 12px 10px; gap: 4px 12px; }
+    .brand { gap: 10px; }
+    .brand a { padding-block: 6px; }
+    .brand h1 { font-size: 18px; }
+    .flight-actions { flex: 1 1 100%; }
+    .flight-actions button { flex: 1 1 auto; padding: 7px; }
+    .panel { border: 0; border-top: 1px solid var(--line); padding: 16px 18px; }
+    .view-tools { top: 8px; left: 10px; }
+    .legend { position: static; flex-wrap: wrap; gap: 5px 12px; margin: 3px 0; }
+    .scene-view { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  }
+  @media (max-height: 520px) and (min-aspect-ratio: 4/3) {
+    body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) min(38vw, 340px); }
+    .topbar { flex-wrap: nowrap; padding-block: 5px; }
+    .flight-actions { flex: 0 1 auto; }
+    .brand h1 { font-size: 15px; }
+    .legend { font-size: 10px; }
   }
 </style>
 </head>
 <body>
-<canvas id="canvas3d"></canvas>
-
 <header class="topbar">
   <div class="brand">
     <a href="/">← Станция</a>
-    <span>3D-реконструкция клетки · Поиск по зрению</span>
+    <h1>3D-модель площадки</h1>
   </div>
-  <div class="spacer"></div>
-  <button id="btnSim" class="btn">Симулятор</button>
-  <button id="btnStart" class="btn btn-ok">Старт автооблёта по зрению</button>
-  <button id="btnStop" class="btn btn-accent">Стоп / Посадка</button>
+  <div class="flight-actions">
+    <button id="btnSim" class="btn">Симулятор</button>
+    <button id="btnStart" class="btn btn-ok" title="Старт автооблёта по зрению">Начать облёт</button>
+    <button id="btnStop" class="btn btn-accent">Стоп / Посадка</button>
+  </div>
 </header>
+
+<main class="scene-view" aria-label="Трёхмерная реконструкция">
+  <canvas id="canvas3d" aria-label="Модель площадки с траекторией и находками"></canvas>
+  <div class="view-tools" role="group" aria-label="Ракурс модели">
+    <button id="zoomOut" aria-label="Отдалить">−</button>
+    <button id="zoomIn" aria-label="Приблизить">+</button>
+    <button id="resetView">Общий вид</button>
+  </div>
+<div class="legend">
+  <span><i class="dot" style="background:#2E7D52"></i>Траектория</span>
+  <span><i class="dot" style="background:#2C6E86"></i>Точки сетки (MAIN)</span>
+  <span><i class="dot" style="background:#C9501D"></i>Мусор (OPT + YOLO)</span>
+</div>
+</main>
 
 <aside class="panel">
   <div>
-    <div class="sec-title">Источник 3D-сцены</div>
+    <label class="sec-title" for="runSelect">Источник 3D-сцены</label>
     <select id="runSelect" class="run-select">
       <option value="">Живое исследование (Live)</option>
     </select>
@@ -163,11 +190,7 @@
   <div class="log-box" id="logBox">Ожидание запуска исследования по камерам MAIN + OPT...</div>
 </aside>
 
-<div class="legend">
-  <span><i class="dot" style="background:#2E7D52"></i>Траектория</span>
-  <span><i class="dot" style="background:#2C6E86"></i>Точки сетки (MAIN)</span>
-  <span><i class="dot" style="background:#C9501D"></i>Мусор (OPT + YOLO)</span>
-</div>
+
 
 <script type="module">
 import * as THREE from '/vendor/three.module.min.js';
@@ -175,11 +198,10 @@ import * as THREE from '/vendor/three.module.min.js';
 const canvas = document.getElementById('canvas3d');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setClearColor(0xECEAE4, 1);
+renderer.setClearColor(0xe7eee6, 1);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.05, 60);
+const camera = new THREE.PerspectiveCamera(46, 1, 0.05, 60);
 
 // Студийное освещение без кислотных акцентов
 scene.add(new THREE.AmbientLight(0xffffff, 0.85));
@@ -188,26 +210,45 @@ dirLight.position.set(4, 7, 5);
 scene.add(dirLight);
 
 // Орбитальное управление камерой мышью / касанием
-const orbit = { az: 0.72, el: 0.56, dist: 5.4, target: new THREE.Vector3(0, 0.75, 0) };
+const OVERVIEW = { az: 0.72, el: 0.56, dist: 7.7 };
+const orbit = { ...OVERVIEW, target: new THREE.Vector3(0, 1.4, 0) };
 let dragging = false, px = 0, py = 0;
-canvas.addEventListener('pointerdown', (e) => { dragging = true; px = e.clientX; py = e.clientY; });
+canvas.addEventListener('pointerdown', (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  canvas.setPointerCapture(event.pointerId);
+  dragging = true;
+  px = event.clientX;
+  py = event.clientY;
+});
+canvas.addEventListener('lostpointercapture', () => { dragging = false; });
 window.addEventListener('pointerup', () => { dragging = false; });
 window.addEventListener('pointermove', (e) => {
-  if (!dragging) return;
+  if (!dragging || !e.isPrimary) return;
   orbit.az -= (e.clientX - px) * 0.007;
   orbit.el = Math.max(0.08, Math.min(1.48, orbit.el + (e.clientY - py) * 0.007));
   px = e.clientX; py = e.clientY;
 });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  orbit.dist = Math.max(1.8, Math.min(14, orbit.dist * (1 + e.deltaY * 0.001)));
+  scaleViewDistance(1 + e.deltaY * 0.001);
 }, { passive: false });
 
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+function scaleViewDistance(factor) {
+  orbit.dist = Math.max(1.8, Math.min(14, orbit.dist * factor));
+}
+document.getElementById('zoomIn').addEventListener('click', () => scaleViewDistance(0.8));
+document.getElementById('zoomOut').addEventListener('click', () => scaleViewDistance(1.25));
+document.getElementById('resetView').addEventListener('click', () => Object.assign(orbit, OVERVIEW));
+
+function resizeViewport() {
+  const width = Math.max(1, canvas.clientWidth);
+  const height = Math.max(1, canvas.clientHeight);
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+  renderer.setSize(width, height, false);
+}
+new ResizeObserver(resizeViewport).observe(canvas);
+resizeViewport();
 
 // Группы 3D-сцены
 const rootGroup = new THREE.Group();
@@ -221,7 +262,7 @@ const droneGroup = new THREE.Group();
 rootGroup.add(floorGroup, wallsGroup, pointsGroup, trajGroup, trashGroup, droneGroup);
 
 // Опорная сетка пола
-const gridHelper = new THREE.GridHelper(6, 12, 0xb8b3a8, 0xd8d4ca);
+const gridHelper = new THREE.GridHelper(6, 12, 0x8eab9a, 0xc3d3c7);
 gridHelper.position.y = -0.004;
 scene.add(gridHelper);
 
@@ -262,7 +303,7 @@ function rebuildScene(data) {
   const cx = 0.5 * (b.x_min + b.x_max);
   const cy = 0.5 * (b.y_min + b.y_max); // room Y -> Three.js -Z
 
-  orbit.target.set(cx, h * 0.28, -cy);
+  orbit.target.set(cx, h * 0.5, -cy);
 
   // 1. Пол с живым ортофотопланом
   clearGroup(floorGroup);
@@ -510,10 +551,11 @@ document.getElementById('btnStop').addEventListener('click', async () => {
 
 function animate() {
   requestAnimationFrame(animate);
+  const viewDistance = orbit.dist / Math.min(1, camera.aspect);
   camera.position.set(
-    orbit.target.x + Math.sin(orbit.az) * Math.cos(orbit.el) * orbit.dist,
-    orbit.target.y + Math.sin(orbit.el) * orbit.dist,
-    orbit.target.z + Math.cos(orbit.az) * Math.cos(orbit.el) * orbit.dist
+    orbit.target.x + Math.sin(orbit.az) * Math.cos(orbit.el) * viewDistance,
+    orbit.target.y + Math.sin(orbit.el) * viewDistance,
+    orbit.target.z + Math.cos(orbit.az) * Math.cos(orbit.el) * viewDistance
   );
   camera.lookAt(orbit.target);
   renderer.render(scene, camera);

@@ -1,7 +1,7 @@
-import { sceneController } from './scene.js?v=web-final-3';
+import { sceneController } from './scene.js?v=station-1';
 import { store, Api } from './api.js?v=web-final-4';
 import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js?v=web-final-4';
-import { PANEL_ORDER, getWindowSpec } from './panels.js?v=web-final-4';
+import { PANEL_ORDER, getWindowSpec, iconSvg } from './panels.js?v=station-1';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR
@@ -67,10 +67,11 @@ function toggleNodeFromDock(hotspotId) {
 function syncQuickDockActive() {
   const openIds = new Set(windowManager ? windowManager.getOpenIds() : []);
   document.body.classList.toggle('has-task-window', openIds.size > 0);
-  const focused = sceneController.focusedHotspot;
-  for (const btn of $$('.qd-item[data-hotspot]')) {
-    const id = btn.getAttribute('data-hotspot');
-    btn.classList.toggle('is-active', openIds.has(id) || focused === id);
+  for (const button of $$('.qd-item')) {
+    const hotspotId = button.dataset.hotspot;
+    const active = hotspotId ? openIds.has(hotspotId) : openIds.size === 0;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
   }
 }
 
@@ -193,9 +194,14 @@ function bindScrollChoreography() {
 }
 
 function bindGlobalControls() {
+  for (const icon of $$('[data-station-icon]')) {
+    icon.innerHTML = iconSvg(icon.dataset.stationIcon, 18);
+  }
   const aboutBtn = $('#btnAbout');
   aboutBtn?.addEventListener('click', () => {
-    $('#architecture-showcase')?.scrollIntoView({ behavior: 'smooth' });
+    windowManager.closeAll();
+    $('#project-title')?.focus({ preventScroll: true });
+    $('#architecture-showcase')?.scrollIntoView();
   });
 
   // Quick-Switch Dock buttons
@@ -204,7 +210,6 @@ function bindGlobalControls() {
     btn.addEventListener('mouseenter', () => sceneController.setHoveredHotspot(id));
     btn.addEventListener('mouseleave', () => sceneController.setHoveredHotspot(null));
     btn.addEventListener('click', () => {
-      btn.blur();
       if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
       toggleNodeFromDock(id);
     });
@@ -275,12 +280,8 @@ function bindGlobalControls() {
   if (backBtn) {
     backBtn.addEventListener('click', (e) => {
       e.preventDefault();
-      document.body.classList.remove('is-about-open');
-      if (aboutBtn) {
-        aboutBtn.setAttribute('aria-expanded', 'false');
-        aboutBtn.textContent = 'О проекте';
-      }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      aboutBtn?.focus({ preventScroll: true });
+      window.scrollTo({ top: 0 });
     });
   }
 

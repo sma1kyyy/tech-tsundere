@@ -63,13 +63,13 @@ const STUDIO_THEMES = {
     wireAmber: new THREE.Color(0xf59e0b),
   },
   cyclorama: {
-    bg: new THREE.Color(0xbcbab4),
+    bg: new THREE.Color(0xdce6df),
     fogDensity: 0.052,
-    floorColor: new THREE.Color(0xc5c3bd),
+    floorColor: new THREE.Color(0xd3dfd8),
     floorRoughness: 0.84,
     floorMetalness: 0.03,
     floorEnvIntensity: 0.23,
-    exposure: 0.81,
+    exposure: 0.91,
     hemiSky: new THREE.Color(0xffffff),
     hemiGround: new THREE.Color(0xbcb8b0),
     hemiIntensity: 0.92,
@@ -1392,6 +1392,7 @@ export class DroneScene {
   focusHotspot(idOrNull) {
     const key = idOrNull && CAMERA_PRESETS[idOrNull] ? idOrNull : null;
     this.focusedHotspot = key;
+    this.frameCameraForViewport();
     const preset = CAMERA_PRESETS[key || 'overview'];
     this.orbit.velAz = 0.0;
     this.orbit.velEl = 0.0;
@@ -2218,9 +2219,8 @@ export class DroneScene {
     this.orbit.az = damp(this.orbit.az, this.orbit.targetAz + scrollAzOffset, orbitLambda, dt);
     this.orbit.el = damp(this.orbit.el, this.orbit.targetEl, orbitLambda, dt);
     const viewportAspect = Math.max(0.2, this.camera.aspect || 1);
-    const fitNarrowScreen = clamp(0.65 / viewportAspect, 1, 1.65);
-    const fillWideScreen = this.focusedHotspot ? 1 : clamp(1.2 / viewportAspect, 0.64, 1);
-    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * fitNarrowScreen * fillWideScreen, 4.4, dt);
+    const viewportDistanceScale = this.focusedHotspot ? 1 : clamp(1.02 / viewportAspect, 0.60, 1);
+    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * viewportDistanceScale, 4.4, dt);
 
     const explodeShiftX = this.explodeProgress * 0.16;
     const goalX = this.camLookGoal.x + explodeShiftX + (this.telemetryAirborne ? this.droneRig.position.x * 0.7 : 0);
@@ -2236,7 +2236,7 @@ export class DroneScene {
     /* На вытянутых экранах горизонтальный угол обзора уже —
        отходим дальше, чтобы дрон целиком помещался в кадр. */
     const asp = this.camera.aspect || 1;
-    const fit = asp < 1 ? Math.min(1.95, 0.74 / asp) : 1;
+    const fit = asp < 1 ? Math.min(2.6, 0.70 / asp) : 1;
     const r = this.orbit.dist * fit;
 
     const camX = this.camLookTarget.x + Math.sin(az) * Math.cos(el) * r;
@@ -2284,9 +2284,15 @@ export class DroneScene {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = Math.max(0.2, w / Math.max(1, h));
-    this.camera.updateProjectionMatrix();
+    this.frameCameraForViewport();
     this._markShadowDirty(2);
+  }
+
+  frameCameraForViewport() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const overviewOffset = width > 700 && !this.focusedHotspot ? width * 0.14 : 0;
+    this.camera.setViewOffset(width, height, -overviewOffset, 0, width, height);
   }
 
   _isCursorOverDroneCenter(clientX, clientY) {

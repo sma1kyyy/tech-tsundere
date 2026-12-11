@@ -2735,7 +2735,7 @@ function createRk3576CoreSpec() {
       pad + ((1.5 - yFwd) / 3.0) * span,
     ];
 
-    ctx.fillStyle = '#d9d6cf';
+    ctx.fillStyle = '#e2ede6';
     ctx.fillRect(0, 0, S, S);
 
     // Draw real stitched floor orthophoto at full clarity (live mosaic in flight, or archive orthophoto)
@@ -2751,7 +2751,7 @@ function createRk3576CoreSpec() {
 
     // Precision 0.5m tactical grid
     for (let g = -1.5; g <= 1.501; g += 0.5) {
-      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(255, 255, 255, 0.34)' : 'rgba(255, 255, 255, 0.16)';
+      ctx.strokeStyle = activeImg ? 'rgba(255, 255, 255, 0.46)' : 'rgba(36, 82, 65, 0.22)';
       ctx.lineWidth = 1;
       const [x0, y0] = toPx(g, -1.5);
       const [x1, y1] = toPx(g, 1.5);
