@@ -1,4 +1,4 @@
-import * as THREE from '../../vendor/three.module.min.js';
+import THREE from '../three_loader.js';
 
 /* ============================================================================
    РЕАЛИСТИЧНЫЕ 3D-МОДЕЛИ МУСОРА ПО ДАТАСЕТУ КОМАНДЫ (4 ФРАКЦИИ: PLASTIC, METAL, PAPER, OTHER)

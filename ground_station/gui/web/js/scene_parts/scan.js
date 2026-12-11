@@ -1,4 +1,4 @@
-import * as THREE from '../../vendor/three.module.min.js';
+import THREE from '../three_loader.js';
 
 /* ============================================================================
    ЧИСТЫЕ ОПТИЧЕСКИЕ КОНУСЫ/ПИРАМИДЫ СКАНИРОВАНИЯ КАМЕР OV13B10 (MAIN) И OV9281 + VI5300 (OPT)

@@ -1,4 +1,4 @@
-import * as THREE from '../vendor/three.module.min.js';
+import THREE from './three_loader.js';
 
 /* ============================================================================
    GEOSCAN PIONEER MINI 2 — STUDIO HARD-SURFACE DIGITAL TWIN (r160)

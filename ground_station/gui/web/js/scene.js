@@ -1,6 +1,6 @@
-import * as THREE from '../vendor/three.module.min.js';
-import { PioneerMini2Model, HOTSPOT_DEFS } from './drone_model.js';
-import { buildScanEffect } from './scene_parts/scan.js';
+import THREE from './three_loader.js';
+import { PioneerMini2Model, HOTSPOT_DEFS } from './drone_model.js?v=web-final-3';
+import { buildScanEffect } from './scene_parts/scan.js?v=web-final-3';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — REAL-TIME WEBGL STUDIO & CHOREOGRAPHY
@@ -1077,8 +1077,8 @@ export class DroneScene {
     // critical path and kept subdued while the operator works.
     const addContext = async () => {
       const [{ buildCageWalls }, { buildTrashItems }] = await Promise.all([
-        import('./scene_parts/cage.js'),
-        import('./scene_parts/trash.js'),
+        import('./scene_parts/cage.js?v=web-final-3'),
+        import('./scene_parts/trash.js?v=web-final-3'),
       ]);
       this.cageWalls = buildCageWalls();
       this.trash = buildTrashItems();
