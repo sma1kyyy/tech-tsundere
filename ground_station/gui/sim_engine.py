@@ -60,12 +60,22 @@ class PioneerSimulator:
         self.zones_total = 0
         self.last_error = ""
         self._stop_ev = threading.Event()
+        self._brake_ev = threading.Event()
+        self._mission_id = 0
 
         self._target_pos = [0.0, 0.0, 0.03, 0.0]  # fwd, right, z, yaw
         self._floor_tex = None
         self._running = True
         self.log("3D-симулятор Пионер Мини 2 готов (2 камеры: MAIN + OPT −90°).")
         threading.Thread(target=self._physics_loop, daemon=True).start()
+
+    @property
+    def _mission_active(self) -> bool:
+        return self.mission_active
+
+    @_mission_active.setter
+    def _mission_active(self, value: bool) -> None:
+        self.mission_active = bool(value)
 
     def log(self, msg: str) -> None:
         self.logs.append(f"[{time.strftime('%H:%M:%S')}] [SIM] {msg}")
@@ -135,14 +145,17 @@ class PioneerSimulator:
         self.log(f"Точка старта в клетке -> fwd={sf:+.2f} м, right={sr:+.2f} м")
         return {"ok": True, "start_nose": [sf, sr]}
 
-    def takeoff_hover(self, altitude_m: float = 1.25, start_pos: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def takeoff_hover(self, altitude_m: float = 1.25, start_pos: Optional[Any] = None) -> Dict[str, Any]:
         if isinstance(start_pos, dict):
-            sf = float(start_pos.get("fwd", start_pos.get("y", self.start_nose[0])))
-            sr = float(start_pos.get("right", start_pos.get("x", self.start_nose[1])))
+            sf = float(start_pos["fwd"]) if "fwd" in start_pos else float(start_pos.get("y", self.start_nose[0]))
+            sr = float(start_pos["right"]) if "right" in start_pos else float(start_pos.get("x", self.start_nose[1]))
             self.set_start_point(sf, sr)
+        elif isinstance(start_pos, (list, tuple)) and len(start_pos) >= 2:
+            self.set_start_point(float(start_pos[0]), float(start_pos[1]))
         alt = max(0.85, min(1.95, float(altitude_m)))
         with self._lock:
             self._stop_ev.clear()
+            self._brake_ev.clear()
             if self.fly_state == "ON_LAND":
                 self.fwd_m = self.start_nose[0]
                 self.right_m = self.start_nose[1]
@@ -157,6 +170,7 @@ class PioneerSimulator:
         with self._lock:
             if self.fly_state != "IN_SKY":
                 return {"ok": False, "error": "Сначала выполните взлёт (Дрон на земле)"}
+            self._brake_ev.clear()
             nf = max(-0.75, min(0.75, self._target_pos[0] + max(-0.35, min(0.35, float(fwd_m)))))
             nr = max(-0.75, min(0.75, self._target_pos[1] + max(-0.35, min(0.35, float(right_m)))))
             nz = max(0.60, min(2.00, self._target_pos[2] + max(-0.30, min(0.30, float(up_m)))))
@@ -164,6 +178,23 @@ class PioneerSimulator:
             self._target_pos = [nf, nr, nz, ny]
         self.log(f"Шаг по носу -> fwd={nf:+.2f}, right={nr:+.2f}, z={nz:.2f} м")
         return {"ok": True, "target": [nf, nr, nz]}
+
+    def obstacle_brake(self, reason: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock:
+            self._brake_ev.set()
+            self._target_pos = [self.fwd_m, self.right_m, self.z_m, self.yaw_deg]
+            if self.fly_state == "IN_SKY":
+                self.vx = self.vy = self.vz = 0.0
+                self.roll_deg = self.pitch_deg = 0.0
+                if self.mission_active:
+                    self.mission_active = False
+                self.mission_stage = "manual_hover"
+                self.current_zone = ""
+        msg = "🛑 Торможение на месте по курсу камеры MAIN"
+        if reason:
+            msg = f"{msg} ({reason})"
+        self.log(msg)
+        return {"ok": True, "braked": True}
 
     def _soft_land_sim(self, reason: str = "Штатная посадка") -> None:
         self.log(f"Двухступенчатая мягкая посадка ({reason})...")
@@ -216,16 +247,18 @@ class PioneerSimulator:
 
     def start_mission(self, zones: List[Dict[str, Any]], altitude_m: float = 1.35,
                       hover_s: float = 2.0, gimbal_deg: float = 10.0,
-                      start_pos: Optional[Dict[str, Any]] = None,
+                      start_pos: Optional[Any] = None,
                       nose_first: bool = True) -> Dict[str, Any]:
         if self.mission_active:
             return {"ok": False, "error": "Миссия уже выполняется"}
         if not zones:
             return {"ok": False, "error": "Выберите хотя бы одну зону"}
         if isinstance(start_pos, dict):
-            sf = float(start_pos.get("fwd", start_pos.get("y", self.start_nose[0])))
-            sr = float(start_pos.get("right", start_pos.get("x", self.start_nose[1])))
+            sf = float(start_pos["fwd"]) if "fwd" in start_pos else float(start_pos.get("y", self.start_nose[0]))
+            sr = float(start_pos["right"]) if "right" in start_pos else float(start_pos.get("x", self.start_nose[1]))
             self.set_start_point(sf, sr)
+        elif isinstance(start_pos, (list, tuple)) and len(start_pos) >= 2:
+            self.set_start_point(float(start_pos[0]), float(start_pos[1]))
         self.nose_first_mode = bool(nose_first)
         clean = []
         for z in zones:
@@ -234,11 +267,30 @@ class PioneerSimulator:
             clean.append({"name": str(z.get("name", "Зона")), "fwd": max(-0.6, min(0.6, fwd)), "right": max(-0.6, min(0.6, right))})
 
         alt = max(0.85, min(2.0, float(altitude_m)))
-        hover = max(0.8, min(5.0, float(hover_s)))
+        hover = max(0.8, min(6.0, float(hover_s)))
         self.set_gimbal(gimbal_deg)
 
+        with self._lock:
+            self._stop_ev.clear()
+            self._brake_ev.clear()
+            self._mission_id += 1
+            my_id = self._mission_id
+            sf0, sr0 = self.start_nose[0], self.start_nose[1]
+            if self.fly_state == "ON_LAND":
+                self.fwd_m = sf0
+                self.right_m = sr0
+            self.mission_active = True
+            self.mission_stage = "takeoff"
+            self.zones_done = 0
+            self.zones_total = len(clean)
+            self.fly_state = "IN_SKY"
+            self._target_pos = [self.fwd_m, self.right_m, alt, self.yaw_deg]
+
+        def _aborted() -> bool:
+            return self._stop_ev.is_set() or self._brake_ev.is_set() or self._mission_id != my_id
+
         def _turn_and_fly_sim(tf: float, tr: float, tz: float, label: str, stage_tag: str) -> None:
-            if self._stop_ev.is_set():
+            if _aborted():
                 return
             df = tf - self.fwd_m
             dr = tr - self.right_m
@@ -250,58 +302,68 @@ class PioneerSimulator:
                 err = abs((leg_yaw - self.yaw_deg + 180.0) % 360.0 - 180.0)
                 if err >= 10.0:
                     with self._lock:
+                        if _aborted():
+                            return
                         self.mission_stage = f"turn_{stage_tag}"
                         self._target_pos = [self.fwd_m, self.right_m, tz, leg_yaw]
                     self.log(f"Разворот на месте -> курс {leg_yaw:+.0f}° лицом к [{label}]")
                     t_turn = time.monotonic() + 2.8
-                    while time.monotonic() < t_turn and not self._stop_ev.is_set():
+                    while time.monotonic() < t_turn and not _aborted():
                         if abs((leg_yaw - self.yaw_deg + 180.0) % 360.0 - 180.0) < 7.0:
                             break
                         time.sleep(0.08)
+            if _aborted():
+                return
             with self._lock:
+                if _aborted():
+                    return
                 self.mission_stage = stage_tag
                 self.current_zone = label
                 self._target_pos = [tf, tr, tz, leg_yaw]
             self.log(f"Полёт ПЕРЕДОМ [{label}] -> fwd={tf:+.2f}, right={tr:+.2f} м (курс {leg_yaw:+.0f}°)")
             t_reach = time.monotonic() + 5.5
-            while time.monotonic() < t_reach and not self._stop_ev.is_set():
+            while time.monotonic() < t_reach and not _aborted():
                 if math.hypot(self.fwd_m - tf, self.right_m - tr) < 0.08:
                     break
                 time.sleep(0.1)
 
         def _worker() -> None:
-            self._stop_ev.clear()
-            with self._lock:
-                sf0, sr0 = self.start_nose[0], self.start_nose[1]
-                self.fwd_m = sf0
-                self.right_m = sr0
-                self.mission_active = True
-                self.mission_stage = "takeoff"
-                self.zones_done = 0
-                self.zones_total = len(clean)
-                self.fly_state = "IN_SKY"
-                self._target_pos = [sf0, sr0, alt, self.yaw_deg]
             self.log(f"Взлёт с точки ({sf0:+.2f}, {sr0:+.2f}) м на {alt:.2f} м (MAIN +10° курс, OPT −90° мусор)")
             t_tk = time.monotonic() + 3.0
-            while time.monotonic() < t_tk and not self._stop_ev.is_set():
+            while time.monotonic() < t_tk and not _aborted():
                 if abs(self.z_m - alt) < 0.12:
                     break
                 time.sleep(0.1)
 
             for idx, z in enumerate(clean, 1):
-                if self._stop_ev.is_set():
+                if _aborted():
                     break
                 _turn_and_fly_sim(z["fwd"], z["right"], alt, z["name"], f"zone_{idx:02d}")
+                if _aborted():
+                    break
                 t_hov = time.monotonic() + hover
-                while time.monotonic() < t_hov and not self._stop_ev.is_set():
+                while time.monotonic() < t_hov and not _aborted():
                     time.sleep(0.1)
+                if _aborted():
+                    break
                 with self._lock:
-                    self.zones_done = idx
+                    if not _aborted():
+                        self.zones_done = idx
 
-            if not self._stop_ev.is_set():
+            if self._mission_id != my_id:
+                return
+            if self._brake_ev.is_set() and not self._stop_ev.is_set():
+                return
+
+            if not _aborted():
                 sf_ret, sr_ret = self.start_nose[0], self.start_nose[1]
                 ret_lbl = "Возврат в центр" if math.hypot(sf_ret, sr_ret) < 0.05 else f"Возврат на старт ({sf_ret:+.2f}, {sr_ret:+.2f})"
                 _turn_and_fly_sim(sf_ret, sr_ret, min(alt, 1.15), ret_lbl, "return_start")
+
+            if self._mission_id != my_id:
+                return
+            if self._brake_ev.is_set() and not self._stop_ev.is_set():
+                return
             self._soft_land_sim("Завершение маршрута" if not self._stop_ev.is_set() else "Останов")
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -340,6 +402,11 @@ class PioneerSimulator:
                 "camera_fps": 20.0,
                 "opt_camera_ok": True,
                 "opt_camera_fps": 20.0,
+                "no_mpph264_conflict": True,
+                "main_shm_ready": True,
+                "opt_shm_ready": True,
+                "preflight_ready": not bool(self.mission_active),
+                "preflight_blockers": ["Выполняется активная миссия"] if self.mission_active else [],
                 "mission_active": self.mission_active,
                 "mission_stage": self.mission_stage,
                 "current_zone": self.current_zone,

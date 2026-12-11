@@ -3,11 +3,12 @@
 Версия: v3-dualcam-softland — Команда «Цундере» (tech-tsundere).
 
 Объединяет в одном отказоустойчивом процессе без конфликтов за камеры, серво и автопилот:
-1. Одновременную работу двух камер (CameraType.MAIN + CameraType.OPT):
-   - MAIN (1080x720 цветная OV13B10 на 1-осевом подвесе) -> RTSP (ImageViewer) + JPEG (q=82)
+1. Одновременную работу двух камер (CameraType.MAIN + CameraType.OPT) БЕЗ ImageViewer(),
+   чтобы полностью исключить конкуренцию за аппаратный H.264-энкодер mpph264enc RK3576
+   с системным сервисом оптического потока motion-opt.service:
+   - MAIN (1080x720 цветная OV13B10 на 1-осевом подвесе, /tmp/maincamera) -> JPEG (q=82)
      + GET /snapshot.jpg, GET /snapshot/main.jpg, GET /stream/main.mjpeg.
-   - OPT (1280x800 нижняя -90° OV9281 из /tmp/optcamera) в независимом потоке (без ImageViewer,
-     чтобы исключить конкуренцию за аппаратный H.264-энкодер RK3576) -> JPEG (q=80)
+   - OPT (1280x800 нижняя -90° OV9281, /tmp/optcamera) в независимом потоке -> JPEG (q=80)
      + GET /snapshot/opt.jpg, GET /stream/opt.mjpeg.
 2. Непрерывное удержание угла сервоподвеса (ServoCamera каждые 0.40 с против истечения lease
    pm2-ctrl-server / RC) POST /gimbal + наземный тест прогона POST /gimbal/sweep.
@@ -31,6 +32,7 @@ import math
 import os
 from pathlib import Path
 from statistics import median
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,7 +43,7 @@ MAX_XY_GUARD_M = 1.05
 MAX_Z_GUARD_M = 2.20
 ZONE_MAX_OFFSET_M = 0.60
 START_MAX_OFFSET_M = 0.85
-MIN_TAKEOFF_BATTERY_V = 7.50
+MIN_TAKEOFF_BATTERY_V = 7.42
 SOFT_LAND_STAGE_Z_M = 0.55
 SOFT_LAND_SPEED_MPS = 0.25
 CRUISE_SPEED_MPS = 0.25
@@ -419,21 +421,19 @@ class DroneAgent:
             for ev in (Event.LOW_VOLTAGE1, Event.LOW_VOLTAGE2, Event.LOW_CHARGE, Event.SHOCK):
                 self.drone.subscribe(self._on_autopilot_event, ev)
 
-            try:
-                self.camera = Camera(CameraType.MAIN)
+            if self._is_camera_socket_ready("main"):
                 try:
-                    from pioneer_sdk2 import ImageViewer
-
-                    self.viewer = ImageViewer()
+                    self.camera = Camera(CameraType.MAIN)
+                    self.camera_ok = True
+                    self.log("Камера MAIN подключена -> HTTP /snapshot/main.jpg")
                 except Exception as exc:
-                    self.viewer = None
-                    self.log(f"ImageViewer недоступен (HTTP/MJPEG продолжат работу): {exc}")
-                self.camera_ok = True
-                self.log(f"Камера MAIN запущена -> rtsp://10.42.0.1:8554/{stream_name}")
-            except Exception as exc:
+                    self.camera = None
+                    self.camera_ok = False
+                    self.log(f"Ошибка запуска камеры MAIN (автоповтор каждые 2.0 с): {exc}")
+            else:
                 self.camera = None
                 self.camera_ok = False
-                self.log(f"Ошибка запуска камеры MAIN (автоповтор каждые 2.0 с): {exc}")
+                self.log("Камера MAIN: ожидание готовности сокета /tmp/maincamera...")
 
         if _start_threads:
             self._cam_thread = threading.Thread(target=self._camera_loop, name="main-cam", daemon=True)
@@ -475,6 +475,28 @@ class DroneAgent:
             finally:
                 self.drone.wait_callback = prev
 
+    @property
+    def _mission_active(self) -> bool:
+        return bool(self.mission_active or self.manual_hover_active or self._landing_active)
+
+    @_mission_active.setter
+    def _mission_active(self, val: bool) -> None:
+        self.mission_active = bool(val)
+
+    def _is_camera_socket_ready(self, cam_kind: str) -> bool:
+        """
+        Проверяет наличие shm-сокета камеры (/tmp/maincamera или /tmp/optcamera) на Linux (PioneerOS),
+        чтобы не вызывать Camera(...) раньше времени и не плодить зависшие GStreamer shmsrc пайплайны.
+        """
+        if not sys.platform.startswith("linux"):
+            return True
+        kind = str(cam_kind).strip().lower()
+        if kind == "main":
+            return os.path.exists("/tmp/maincamera")
+        if kind == "opt":
+            return os.path.exists("/tmp/optcamera")
+        return False
+
     def _reset_camera(self, which: str) -> None:
         if which == "main":
             cam, self.camera = self.camera, None
@@ -499,27 +521,35 @@ class DroneAgent:
             self._cv2 = cv2
         frames = 0
         fail_streak = 0
+        warned = False
+        shm_warned = False
         fps_t0 = time.monotonic()
         while self._running:
             if self.camera is None:
+                if not self._is_camera_socket_ready("main"):
+                    self.camera_ok = False
+                    self.camera_fps = 0.0
+                    if not shm_warned:
+                        self.log("Камера MAIN: сокет /tmp/maincamera отсутствует (автоповтор через 1.5 с)")
+                        shm_warned = True
+                    time.sleep(1.5)
+                    continue
+                shm_warned = False
                 try:
                     from pioneer_sdk2 import Camera, CameraType
 
                     self.camera = Camera(CameraType.MAIN)
-                    if self.viewer is None:
-                        try:
-                            from pioneer_sdk2 import ImageViewer
-
-                            self.viewer = ImageViewer()
-                        except Exception:
-                            self.viewer = None
                     self.camera_ok = True
                     fail_streak = 0
-                    self.log(f"Камера MAIN подключена -> rtsp://10.42.0.1:8554/{self.stream_name}")
-                except Exception:
+                    warned = False
+                    self.log("Камера MAIN подключена -> HTTP /snapshot/main.jpg")
+                except Exception as exc:
                     self.camera = None
                     self.camera_ok = False
                     self.camera_fps = 0.0
+                    if not warned:
+                        self.log(f"Камера MAIN недоступна ({exc}); автоповтор каждые 2.0 с")
+                        warned = True
                     time.sleep(2.0)
                     continue
             try:
@@ -527,9 +557,8 @@ class DroneAgent:
                 if frame is None:
                     continue
                 fail_streak = 0
+                warned = False
                 self.camera_ok = True
-                if self.viewer is not None:
-                    self.viewer.imshow(self.stream_name, frame, fps=self.target_fps)
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
                 if ok:
                     data = jpg.tobytes()
@@ -579,9 +608,19 @@ class DroneAgent:
         frames = 0
         fail_streak = 0
         warned = False
+        shm_warned = False
         fps_t0 = time.monotonic()
         while self._running:
             if self.opt_camera is None:
+                if not self._is_camera_socket_ready("opt"):
+                    self.opt_camera_ok = False
+                    self.opt_camera_fps = 0.0
+                    if not shm_warned:
+                        self.log("Камера OPT: сокет /tmp/optcamera отсутствует (автоповтор через 1.5 с)")
+                        shm_warned = True
+                    time.sleep(1.5)
+                    continue
+                shm_warned = False
                 try:
                     from pioneer_sdk2 import Camera, CameraType
 
@@ -592,7 +631,7 @@ class DroneAgent:
                     self.opt_camera_ok = True
                     fail_streak = 0
                     warned = False
-                    self.log("Камера OPT (1280x800 нижняя -90°) подключена")
+                    self.log("Камера OPT (1280x800 нижняя -90°) подключена -> HTTP /snapshot/opt.jpg")
                 except Exception as exc:
                     self.opt_camera = None
                     self.opt_camera_ok = False
@@ -607,6 +646,7 @@ class DroneAgent:
                 if frame is None:
                     continue
                 fail_streak = 0
+                warned = False
                 self.opt_camera_ok = True
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if ok:
@@ -886,6 +926,67 @@ class DroneAgent:
         self.log(f"Точка старта в клетке -> fwd={self.start_nose[0]:+.2f} м, right={self.start_nose[1]:+.2f} м")
         return self.start_nose
 
+    def _compute_preflight_diagnostics(self, tele: Dict[str, Any]) -> Tuple[bool, List[str]]:
+        """
+        Формирует детальную предполётную диагностику и понятный список причин блокировки взлёта.
+        """
+        blockers: List[str] = []
+        raw_bv = tele.get("battery_v")
+        bv: Optional[float] = None
+        if raw_bv is not None:
+            try:
+                f_bv = float(raw_bv)
+                if math.isfinite(f_bv):
+                    bv = f_bv
+            except (TypeError, ValueError):
+                bv = None
+        nav_sys = str(tele.get("nav_system") or "UNKNOWN")
+        nav_status = str(tele.get("nav_status") or "UNKNOWN")
+
+        if self._mission_active:
+            blockers.append("Выполняется активная миссия")
+        if bv is not None and bv < MIN_TAKEOFF_BATTERY_V:
+            blockers.append(f"Низкий заряд АКБ ({bv:.2f} В < {MIN_TAKEOFF_BATTERY_V:.2f} В)")
+        if nav_status != "OK":
+            blockers.append(
+                f"Оптический поток {nav_sys}: {nav_status} (нужен текстурный/освещённый пол под нижней камерой)"
+            )
+        if not self.camera_ok and not self.opt_camera_ok:
+            blockers.append("Обе камеры (MAIN и OPT) ещё не отдают кадры")
+        return (len(blockers) == 0, blockers)
+
+    def _check_preflight_nav_ready(self) -> Optional[Dict[str, Any]]:
+        """
+        Проверяет nav_status из телеметрии (и живого опроса автопилота) до arm():
+        возвращает понятный JSON-ответ об отказе вместо немого таймаута arm() при OPT: NO_DATA.
+        """
+        with self._tele_lock:
+            tele_snap = dict(self.telemetry)
+        tele_nav_sys = str(tele_snap.get("nav_system") or "").strip()
+        tele_nav_st = str(tele_snap.get("nav_status") or "").strip()
+
+        nav_sys = tele_nav_sys if tele_nav_sys not in ("", "UNKNOWN") else self._safe_get_nav_system()
+        nav_status = tele_nav_st
+        if nav_status in ("", "UNKNOWN", "OK"):
+            try:
+                live_nav = self.drone.get_nav_status_lps()
+                if live_nav is not None:
+                    live_st = enum_name(live_nav).strip()
+                    if live_st not in ("", "UNKNOWN"):
+                        nav_status = live_st
+            except Exception:
+                pass
+
+        if nav_status and nav_status not in ("OK", "UNKNOWN", ""):
+            err_msg = (
+                f"Автопилот не готов к взлёту ({nav_sys}: {nav_status}). "
+                "Осветите текстуру пола под нижней камерой OPT и проверьте /tmp/optcamera."
+            )
+            self.last_error = err_msg
+            self.log(f"Взлёт отклонён до ARM: {err_msg}")
+            return {"ok": False, "error": err_msg}
+        return None
+
     def get_status(self) -> Dict[str, Any]:
         with self._tele_lock:
             tele = dict(self.telemetry)
@@ -920,6 +1021,7 @@ class DroneAgent:
             if self.manual_hover_active
             else None
         )
+        preflight_ok, preflight_blockers = self._compute_preflight_diagnostics(tele)
 
         return {
             **tele,
@@ -938,6 +1040,11 @@ class DroneAgent:
             "camera_fps": self.camera_fps,
             "opt_camera_ok": self.opt_camera_ok,
             "opt_camera_fps": self.opt_camera_fps,
+            "no_mpph264_conflict": True,
+            "main_shm_ready": self._is_camera_socket_ready("main"),
+            "opt_shm_ready": self._is_camera_socket_ready("opt"),
+            "preflight_ready": preflight_ok,
+            "preflight_blockers": preflight_blockers,
             "stream_rtsp": f"rtsp://10.42.0.1:8554/{self.stream_name}",
             "stream_webrtc": f"http://10.42.0.1:8889/{self.stream_name}/",
             "stream_main_mjpeg": "/stream/main.mjpeg",
@@ -1093,7 +1200,7 @@ class DroneAgent:
     ) -> Dict[str, Any]:
         """
         POST /flight/takeoff {"altitude_m": 1.2, "start_pos": {"fwd": 0.0, "right": 0.0}}:
-        Предполётная проверка (OPT/LPS, АКБ >= 7.50 В, ON_LAND), взлёт в фоне,
+        Предполётная проверка (OPT/LPS, АКБ >= 7.42 В, ON_LAND), взлёт в фоне,
         фиксация home, cage_center и yaw0 после стабилизации, выход на высоту [0.85, 1.90] м
         и переход в режим manual_hover с 75-секундным watchdog-таймером автопосадки.
         """
@@ -1103,6 +1210,9 @@ class DroneAgent:
                 raise RuntimeError("Полёт уже выполняется! Сначала дождитесь посадки или нажмите СТОП.")
             if start_pos is not None:
                 self.start_nose = normalize_start_pos(start_pos, default=self.start_nose)
+            nav_err = self._check_preflight_nav_ready()
+            if nav_err is not None:
+                return nav_err
             st = enum_name(self.drone.get_fly_state())
             if st != "ON_LAND":
                 raise RuntimeError(f"Дрон уже не на земле ({st})")
@@ -1124,6 +1234,7 @@ class DroneAgent:
             self._shock_event.clear()
             self._force_immediate_land.clear()
             self._manual_nudge_event.clear()
+            self._obstacle_brake_event.clear()
             self.last_error = ""
             self.home = None
             self.cage_center = None
@@ -1340,6 +1451,7 @@ class DroneAgent:
             self.yaw0 = plan["yaw0_deg"]
             self._last_manual_cmd_ts = time.monotonic()
             self._manual_nudge_event.set()
+            self._obstacle_brake_event.clear()
 
             res = self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=2)
             if res is False:
@@ -1371,14 +1483,18 @@ class DroneAgent:
 
     def trigger_obstacle_brake(self, reason: str = "Препятствие/сетка по камере MAIN") -> Dict[str, Any]:
         """Экстренное торможение в текущей точке без отключения моторов при обнаружении сетки/препятствия спереди."""
+        reason = str(reason or "Препятствие/сетка по камере MAIN")
         self._obstacle_brake_event.set()
+        self._last_manual_cmd_ts = time.monotonic()
         st = enum_name(self.drone.get_fly_state())
         if st == "IN_SKY":
             pos = finite_tuple(self.drone.get_local_position_lps(), 3)
             if pos is not None:
                 self.drone.go_to_local_point(pos[0], pos[1], pos[2], yaw=self.yaw0, time=1)
-            self.log(f"⚠ ТОРМОЖЕНИЕ ПО КАМЕРЕ MAIN: {reason}")
-        return {"ok": True, "fly_state": st, "reason": reason}
+            self.log(f"🛑 ТОРМОЖЕНИЕ ПО КАМЕРЕ MAIN: {reason}")
+            if not self.mission_active and not self.manual_hover_active and not self._landing_active:
+                self._start_external_hover_watchdog()
+        return {"ok": True, "braked": True, "fly_state": st, "reason": reason}
 
     def start_mission(
         self,
@@ -1395,6 +1511,9 @@ class DroneAgent:
             clean_zones = normalize_zones(zones, max_offset_m=ZONE_MAX_OFFSET_M)
             if start_pos is not None:
                 self.start_nose = normalize_start_pos(start_pos, default=self.start_nose)
+            nav_err = self._check_preflight_nav_ready()
+            if nav_err is not None:
+                return nav_err
             self.nose_first_mode = bool(nose_first)
             alt = clamp(altitude_m, 0.85, 2.05)
             hover = clamp(hover_s, 0.8, 6.0)
@@ -1468,6 +1587,8 @@ class DroneAgent:
         3) Летит вперёд по курсу с контролем геофенсинга и сигнала торможения от камеры MAIN.
         """
         cur = self._check_safe(airborne=True)
+        if self._obstacle_brake_event.is_set():
+            return
 
         # 1. Выход на рабочую высоту на месте перед горизонтальным движением
         dz_only = abs(cur[2] - tz)
@@ -1478,11 +1599,18 @@ class DroneAgent:
             t_c0 = time.monotonic()
             while time.monotonic() < t_c0 + climb_s + 1.8:
                 p = self._check_safe(airborne=True)
+                if self._obstacle_brake_event.is_set():
+                    self.drone.go_to_local_point(p[0], p[1], p[2], yaw=self.yaw0, time=1)
+                    self.log(f"Остановка набора высоты перед [{label}] по сигналу торможения камеры MAIN.")
+                    return
                 if time.monotonic() >= t_c0 + climb_s * 0.7 and abs(p[2] - tz) <= 0.14:
                     break
                 time.sleep(0.10)
             cur = self._check_safe(airborne=True)
             horiz_dist = math.hypot(tx - cur[0], ty - cur[1])
+
+        if self._obstacle_brake_event.is_set():
+            return
 
         # 2. Разворот на месте носом (передней камерой MAIN) строго на целевую точку
         if nose_first and horiz_dist >= 0.08:
@@ -1501,16 +1629,23 @@ class DroneAgent:
                 self.drone.go_to_local_point(cur[0], cur[1], tz, yaw=self.yaw0, time=int(turn_s))
                 t_t0 = time.monotonic()
                 while time.monotonic() < t_t0 + turn_s + 1.8:
-                    self._check_safe(airborne=True)
+                    p_turn = self._check_safe(airborne=True)
                     ry = self.drone.get_local_yaw_lps()
                     cy_now = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                    if self._obstacle_brake_event.is_set():
+                        self.yaw0 = cy_now
+                        self.drone.go_to_local_point(p_turn[0], p_turn[1], p_turn[2], yaw=self.yaw0, time=1)
+                        self.log(f"Остановка разворота к [{label}] по торможению камеры MAIN — точка зафиксирована.")
+                        return
                     if time.monotonic() >= t_t0 + turn_s * 0.65 and abs(angle_diff_deg(self.yaw0, cy_now)) <= 10.0:
                         break
                     time.sleep(0.10)
                 cur = self._check_safe(airborne=True)
 
+        if self._obstacle_brake_event.is_set():
+            return
+
         # 3. Прямой перелёт передом в точку (tx, ty, tz)
-        self._obstacle_brake_event.clear()
         self.mission_stage = stage_name
         dist = math.dist(cur, (tx, ty, tz))
         if dist <= 0.06:
@@ -1527,11 +1662,9 @@ class DroneAgent:
         while time.monotonic() < t_deadline:
             p = self._check_safe(airborne=True)
             if self._obstacle_brake_event.is_set():
-                self._obstacle_brake_event.clear()
                 self.drone.go_to_local_point(p[0], p[1], p[2], yaw=self.yaw0, time=1)
                 self.log(f"Остановка перед сеткой/препятствием на пути к [{label}] — точка зафиксирована безопасно.")
-                time.sleep(0.5)
-                break
+                return
             if time.monotonic() >= t_start + max(1.0, travel_s * 0.7) and math.dist(p, (tx, ty, tz)) <= 0.18:
                 break
             time.sleep(0.10)
@@ -1545,6 +1678,7 @@ class DroneAgent:
         nose_first: bool = True,
     ) -> None:
         took_off = False
+        handed_off_to_hover = False
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         run_dir = OUTBOX / run_id
         frames_meta: List[Dict[str, Any]] = []
@@ -1611,6 +1745,8 @@ class DroneAgent:
             # при nose_first=True дрон всегда разворачивается на месте камерой MAIN (+10°) к цели и летит ТОЛЬКО ПЕРЕДОМ,
             # а нижняя камера OPT (-90°) сканирует пол и мусор под дроном!
             for idx, zone in enumerate(zones, start=1):
+                if self._obstacle_brake_event.is_set():
+                    break
                 fwd = float(zone["fwd"])
                 right = float(zone["right"])
                 zname = str(zone["name"])
@@ -1622,13 +1758,19 @@ class DroneAgent:
                     f"Зона {idx}/{len(zones)} [{zname}] клетка=({fwd:+.2f}, {right:+.2f}) м"
                 )
                 self._turn_and_fly_to(tx, ty, tz, label=zname, stage_name=f"zone_{idx:02d}", nose_first=nose_first)
+                if self._obstacle_brake_event.is_set():
+                    break
 
                 # Зависание и синхронная съёмка с двух камер (MAIN по курсу + OPT -90° пол)
                 self.set_led(0.0, 1.0, 0.3)
                 hover_end = time.monotonic() + hover_s
                 while time.monotonic() < hover_end:
                     self._check_safe(airborne=True)
+                    if self._obstacle_brake_event.is_set():
+                        break
                     time.sleep(0.10)
+                if self._obstacle_brake_event.is_set():
+                    break
 
                 main_jpg = self.get_main_snapshot()
                 opt_jpg = self.get_opt_snapshot()
@@ -1685,17 +1827,39 @@ class DroneAgent:
                     self.log(f"Снимок OPT {opt_fname} в зоне [{zname}] сохранён (MAIN недоступна)")
                 self.zones_done = idx
 
-            # Плавный возврат на исходную точку старта (self.home) ТОЖЕ СТРОГО ПЕРЕДОМ (с разворотом на месте)
-            if math.hypot(sf, sr) < 0.05:
-                ret_label = "Возврат в центр"
+            if self._obstacle_brake_event.is_set():
+                if not self.stop_event.is_set() and not self.emergency.is_set():
+                    self._last_manual_cmd_ts = time.monotonic()
+                    self.mission_active = False
+                    self.set_led(0.0, 1.0, 0.4)
+                    self._start_external_hover_watchdog()
+                    handed_off_to_hover = self.manual_hover_active
+                    self.log(
+                        "Маршрут миссии прерван по торможению камеры MAIN -> переход в manual_hover без автопосадки."
+                    )
             else:
-                ret_label = f"Возврат на старт ({sf:+.2f}, {sr:+.2f})"
-            self.current_zone = ret_label
-            tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.15)
-            self._turn_and_fly_to(tx, ty, tz, label=ret_label, stage_name="return_start", nose_first=nose_first)
+                # Плавный возврат на исходную точку старта (self.home) ТОЖЕ СТРОГО ПЕРЕДОМ (с разворотом на месте)
+                if math.hypot(sf, sr) < 0.05:
+                    ret_label = "Возврат в центр"
+                else:
+                    ret_label = f"Возврат на старт ({sf:+.2f}, {sr:+.2f})"
+                self.current_zone = ret_label
+                tx, ty, tz = self.home[0], self.home[1], self.home[2] + min(altitude_m, 1.15)
+                self._turn_and_fly_to(tx, ty, tz, label=ret_label, stage_name="return_start", nose_first=nose_first)
 
-            self.mission_stage = "complete"
-            self.log("Все зоны облетены! Начинаю двухступенчатую мягкую посадку...")
+                if self._obstacle_brake_event.is_set():
+                    if not self.stop_event.is_set() and not self.emergency.is_set():
+                        self._last_manual_cmd_ts = time.monotonic()
+                        self.mission_active = False
+                        self.set_led(0.0, 1.0, 0.4)
+                        self._start_external_hover_watchdog()
+                        handed_off_to_hover = self.manual_hover_active
+                        self.log(
+                            "Возврат на старт прерван по торможению камеры MAIN -> переход в manual_hover без автопосадки."
+                        )
+                else:
+                    self.mission_stage = "complete"
+                    self.log("Все зоны облетены! Начинаю двухступенчатую мягкую посадку...")
 
         except InterruptedError as exc:
             self.last_error = str(exc)
@@ -1727,16 +1891,19 @@ class DroneAgent:
                 pass
             try:
                 st = enum_name(self.drone.get_fly_state())
-                if took_off or st == "IN_SKY":
+                if handed_off_to_hover and self.manual_hover_active:
+                    pass
+                elif took_off or st == "IN_SKY":
                     self._soft_land(reason=self.mission_stage or "Завершение миссии")
                 elif st == "ARMED":
                     self.drone.disarm()
             finally:
-                self.set_led(0.0, 1.0, 0.0)
                 self.mission_active = False
-                self.current_zone = ""
-                if self.mission_stage in ("landing", "soft_landing"):
-                    self.mission_stage = "idle"
+                if not (handed_off_to_hover and self.manual_hover_active):
+                    self.set_led(0.0, 1.0, 0.0)
+                    self.current_zone = ""
+                    if self.mission_stage in ("landing", "soft_landing"):
+                        self.mission_stage = "idle"
 
     def close(self) -> None:
         self._running = False
@@ -1905,12 +2072,14 @@ def make_handler(agent: DroneAgent):
                         start_pos=body.get("start_pos"),
                         nose_first=bool(body.get("nose_first", True)),
                     )
-                    self._send_json({"ok": True, **res})
+                    self._send_json(res if "ok" in res else {"ok": True, **res})
                 elif path in ("/mission/stop", "/land"):
                     msg = agent.stop_and_land()
                     self._send_json({"ok": True, "message": msg})
                 elif path == "/flight/obstacle_brake":
-                    res = agent.trigger_obstacle_brake(str(body.get("reason", "Препятствие/сетка по камере MAIN")))
+                    res = agent.trigger_obstacle_brake(
+                        str(body.get("reason") or "Препятствие/сетка по камере MAIN")
+                    )
                     self._send_json(res)
                 elif path == "/flight/start_point":
                     raw_sp = body.get("start_pos") if "start_pos" in body else body
@@ -1922,7 +2091,7 @@ def make_handler(agent: DroneAgent):
                         altitude_m=float(body.get("altitude_m", 1.2)),
                         start_pos=body.get("start_pos"),
                     )
-                    self._send_json({"ok": True, **res})
+                    self._send_json(res if "ok" in res else {"ok": True, **res})
                 elif path == "/flight/nudge":
                     res = agent.nudge(
                         fwd_m=float(body.get("fwd_m", 0.0)),
@@ -1960,7 +2129,10 @@ def main() -> None:
     Path("/tmp/drone_agent.pid").write_text(str(os.getpid()), encoding="utf-8")
     agent = DroneAgent(stream_name=args.stream, fps=args.fps)
     srv = ReusableHTTPServer((args.host, args.port), make_handler(agent))
-    print(f"[drone_agent] Ready ({AGENT_VERSION}) on http://{args.host}:{args.port} (RTSP: {args.stream})", flush=True)
+    print(
+        f"[drone_agent] Ready ({AGENT_VERSION}) on http://{args.host}:{args.port} (HTTP /snapshot/main.jpg & /snapshot/opt.jpg)",
+        flush=True,
+    )
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -1,0 +1,465 @@
+import { sceneController } from './scene.js';
+import { store, Api } from './api.js';
+import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
+import { PANEL_ORDER, getWindowSpec, renderHoverCard } from './panels.js';
+
+/* ============================================================================
+   TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR
+   - Zero-UI Entry until two-stage soft-landing touchdown completes
+   - Diegetic 3D->2D 1px SVG leader lines & multi-window floating HUD OS
+   - Quick-Switch Dock (Hotkeys 1..6, 0 overview, Esc immediate soft landing)
+   - Scroll-driven CAD exploded view synced with Editorial Engineering Showcase
+   ============================================================================ */
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+let leaderOverlay = null;
+let windowManager = null;
+let lastToastIds = new Set();
+let manualExplode = 0;
+let scrollExplode = 0;
+let lastNudgeTs = 0;
+
+function applyCombinedExplode() {
+  const effective = Math.max(manualExplode, scrollExplode);
+  sceneController.setScrollExplode(effective);
+  const rng = $('#rngStageExplode');
+  const lbl = $('#lblStageExplode');
+  if (rng && document.activeElement !== rng) {
+    rng.value = String(Math.round(effective * 100));
+  }
+  if (lbl) {
+    lbl.textContent = `${Math.round(effective * 100)}%`;
+  }
+}
+
+function openOrFocusNode(hotspotId) {
+  if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
+  sceneController.focusHotspot(hotspotId);
+
+  if (windowManager.isOpen(hotspotId)) {
+    windowManager.focusWindow(hotspotId);
+  } else {
+    const spec = getWindowSpec(hotspotId, { sceneController });
+    if (spec) {
+      windowManager.openWindow(hotspotId, spec);
+      windowManager.updateAll(store.state);
+    }
+  }
+  syncQuickDockActive();
+}
+
+function toggleNodeFromDock(hotspotId) {
+  if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
+  if (windowManager.isOpen(hotspotId) && sceneController.focusedHotspot === hotspotId) {
+    windowManager.closeWindow(hotspotId);
+    const remaining = windowManager.getOpenIds();
+    sceneController.focusHotspot(remaining.length ? remaining[remaining.length - 1] : null);
+  } else {
+    openOrFocusNode(hotspotId);
+  }
+  syncQuickDockActive();
+}
+
+function syncQuickDockActive() {
+  const openIds = new Set(windowManager ? windowManager.getOpenIds() : []);
+  const focused = sceneController.focusedHotspot;
+  for (const btn of $$('.qd-item[data-hotspot]')) {
+    const id = btn.getAttribute('data-hotspot');
+    btn.classList.toggle('is-active', openIds.has(id) || focused === id);
+  }
+}
+
+function updateTopTelemetryBar(st) {
+  const d = st.drone || null;
+  const v = st.vision || null;
+  const mode = String(st.mode || 'offline').toLowerCase();
+  const isSim = Boolean(st.simEnabled || mode === 'simulator');
+  const isRelay = Boolean(st.relayActive || mode === 'relay');
+  const hasTele = Boolean(d && d.fly_state);
+
+  const pulseEl = $('#tbPulse');
+  const modeEl = $('#tbMode');
+  if (modeEl) {
+    if (isSim) {
+      modeEl.textContent = '3D SIMULATOR';
+      modeEl.className = 'tb-v tone-cyan';
+      if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
+    } else if (isRelay && hasTele) {
+      modeEl.textContent = 'CLOUD RELAY';
+      modeEl.className = 'tb-v tone-cyan';
+      if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
+    } else if (hasTele) {
+      modeEl.textContent = `DIRECT ${st.host || '10.42.0.1'}`;
+      modeEl.className = 'tb-v tone-ok';
+      if (pulseEl) pulseEl.className = 'tb-pulse';
+    } else {
+      modeEl.textContent = isRelay ? 'RELAY STANDBY' : 'STANDBY';
+      modeEl.className = 'tb-v tone-warn';
+      if (pulseEl) pulseEl.className = 'tb-pulse is-warn';
+    }
+  }
+
+  const battEl = $('#tbBattery');
+  if (battEl) {
+    const bv = d && typeof d.battery_v === 'number' ? d.battery_v : null;
+    if (bv !== null && bv > 0) {
+      const bt = d.battery_temp_c != null ? ` · ${Math.round(d.battery_temp_c)}°C` : '';
+      battEl.textContent = `${bv.toFixed(2)} В${bt}`;
+      battEl.className = `tb-v ${bv < 7.42 ? 'tone-err' : (bv < 7.6 ? 'tone-warn' : 'tone-ok')}`;
+    } else {
+      battEl.textContent = '--.-- В';
+      battEl.className = 'tb-v';
+    }
+  }
+
+  const navEl = $('#tbNav');
+  if (navEl) {
+    const sys = d && d.nav_system ? String(d.nav_system).toUpperCase() : 'OPT';
+    const raw = d && d.nav_status ? String(d.nav_status).toUpperCase() : '--';
+    navEl.textContent = `${sys}: ${raw}`;
+    navEl.className = `tb-v ${raw === 'OK' ? 'tone-ok' : (raw === '--' ? '' : 'tone-warn')}`;
+  }
+
+  const altEl = $('#tbAlt');
+  if (altEl) {
+    const dist = d && typeof d.dist_m === 'number'
+      ? d.dist_m
+      : (d && Array.isArray(d.position) ? Number(d.position[2]) : null);
+    const fs = d && d.fly_state ? String(d.fly_state) : 'ON_LAND';
+    altEl.textContent = dist !== null && Number.isFinite(dist)
+      ? `${dist.toFixed(2)} М · ${fs}`
+      : `0.00 М · ${fs}`;
+  }
+
+  const yoloEl = $('#tbYolo');
+  if (yoloEl) {
+    if (v && v.yolo_enabled !== false) {
+      const wName = String(v.yolo_weights || 'yolo26x').split('/').pop().replace('_int8_openvino_model', ' INT8');
+      const ms = Number(v.yolo_ms || 0);
+      const fps = Number(v.vision_fps || v.opt_fps || v.main_fps || 0);
+      yoloEl.textContent = `${wName} · ${fps.toFixed(1)} FPS${ms > 0 ? ` · ${Math.round(ms)} МС` : ''}`;
+      yoloEl.className = 'tb-v tone-cyan';
+    } else {
+      yoloEl.textContent = 'YOLO OFF';
+      yoloEl.className = 'tb-v';
+    }
+  }
+
+  const simBtn = $('#btnToggleSimQuick');
+  if (simBtn) {
+    simBtn.classList.toggle('is-active', isSim);
+  }
+
+  const syncBtn = $('#btnSync3D');
+  if (syncBtn) {
+    syncBtn.classList.toggle('is-active', Boolean(st.liveSync3D));
+  }
+}
+
+function renderToasts(st) {
+  const stack = $('#toast-stack');
+  if (!stack || !Array.isArray(st.toasts)) return;
+  const activeIds = new Set(st.toasts.map((t) => t.id));
+  if (
+    activeIds.size === lastToastIds.size &&
+    Array.from(activeIds).every((id) => lastToastIds.has(id))
+  ) {
+    return;
+  }
+  lastToastIds = activeIds;
+  stack.innerHTML = st.toasts
+    .slice(-4)
+    .map((t) => `<div class="toast-item tone-${t.level || 'info'}">${String(t.msg || '')}</div>`)
+    .join('');
+}
+
+function bindScrollChoreography() {
+  const updateScroll = () => {
+    const vh = Math.max(1, window.innerHeight);
+    const y = window.scrollY || window.pageYOffset || 0;
+    // Start exploding smoothly as Editorial Showcase enters viewport
+    scrollExplode = Math.max(0, Math.min(1, (y - vh * 0.12) / (vh * 1.35)));
+    applyCombinedExplode();
+    document.body.classList.toggle('is-scrolled-deep', y > vh * 0.32);
+    if (leaderOverlay) {
+      leaderOverlay.setVisible(sceneController.landed && y <= vh * 0.32);
+    }
+  };
+  window.addEventListener('scroll', updateScroll, { passive: true });
+  updateScroll();
+}
+
+function bindGlobalControls() {
+  // Quick-Switch Dock buttons
+  for (const btn of $$('.qd-item[data-hotspot]')) {
+    const id = btn.getAttribute('data-hotspot');
+    btn.addEventListener('mouseenter', () => sceneController.setHoveredHotspot(id));
+    btn.addEventListener('mouseleave', () => sceneController.setHoveredHotspot(null));
+    btn.addEventListener('click', () => {
+      if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
+      toggleNodeFromDock(id);
+    });
+  }
+
+  const resetBtn = $('#btnResetCamera');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
+      windowManager.closeAll();
+      sceneController.focusHotspot(null);
+      syncQuickDockActive();
+    });
+  }
+
+  // Top Bar Quick Simulator Toggle
+  const simBtn = $('#btnToggleSimQuick');
+  if (simBtn) {
+    simBtn.addEventListener('click', async () => {
+      const next = !store.state.simEnabled;
+      simBtn.disabled = true;
+      try {
+        const res = await Api.toggleSim(next);
+        if (res && res.ok !== false) {
+          Api.refreshAllStreams();
+          await store.refreshState();
+          store.toast(next ? '3D-Симулятор двух камер активирован' : '3D-Симулятор выключен', 'ok');
+        }
+      } finally {
+        simBtn.disabled = false;
+      }
+    });
+  }
+
+  // Live 3D Telemetry Sync Toggle
+  const syncBtn = $('#btnSync3D');
+  if (syncBtn) {
+    syncBtn.addEventListener('click', () => {
+      const next = !store.state.liveSync3D;
+      store.patch({ liveSync3D: next });
+      sceneController.setLiveSync(next);
+      store.toast(next ? 'Синхронизация 3D-дрона с телеметрией включена' : 'Синхронизация 3D-дрона отключена', 'info');
+    });
+  }
+
+  // Replay Two-Stage Soft Landing
+  const replayBtn = $('#btnReplayLanding');
+  if (replayBtn) {
+    replayBtn.addEventListener('click', () => {
+      if (window.scrollY > 20) window.scrollTo({ top: 0, behavior: 'smooth' });
+      document.body.classList.remove('is-landed');
+      if (leaderOverlay) leaderOverlay.setVisible(false);
+      sceneController.replayLanding();
+    });
+  }
+
+  // Emergency Two-Stage Soft Landing (never disarms in air!)
+  const landBtn = $('#btnEmergencySoftLand');
+  if (landBtn) {
+    landBtn.addEventListener('click', async () => {
+      store.toast('Команда двухступенчатой мягкой посадки отправлена', 'warn');
+      await Api.stopMission();
+      await store.refreshState();
+    });
+  }
+
+  const backBtn = $('#btnBackToStage');
+  if (backBtn) {
+    backBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+
+  // Studio Hardware Pod: Stage Theme ('tactical' | 'cyclorama')
+  for (const btn of $$('[data-stage-theme]')) {
+    btn.addEventListener('click', () => {
+      const theme = btn.getAttribute('data-stage-theme') || 'tactical';
+      for (const b of $$('[data-stage-theme]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+      document.body.classList.toggle('theme-cyclorama', theme === 'cyclorama');
+      sceneController.setTheme?.(theme);
+    });
+  }
+
+  // Studio Hardware Pod: Removable Canopy Shell Skin ('white' | 'orange' | 'carbon')
+  for (const btn of $$('[data-shell-skin]')) {
+    btn.addEventListener('click', () => {
+      const skin = btn.getAttribute('data-shell-skin') || 'white';
+      for (const b of $$('[data-shell-skin]')) {
+        b.classList.toggle('is-active', b === btn);
+      }
+      sceneController.setShellSkin?.(skin);
+    });
+  }
+
+  // Studio Hardware Pod: Live 3D CAD Explode Slider & Quick Toggle
+  const rngExplode = $('#rngStageExplode');
+  if (rngExplode) {
+    rngExplode.addEventListener('input', () => {
+      manualExplode = Math.max(0, Math.min(1, Number(rngExplode.value || 0) / 100));
+      applyCombinedExplode();
+    });
+  }
+  const btnExplode = $('#btnToggleExplode');
+  if (btnExplode) {
+    btnExplode.addEventListener('click', () => {
+      manualExplode = manualExplode > 0.15 ? 0 : 0.85;
+      applyCombinedExplode();
+    });
+  }
+
+  window.addEventListener('hud:open-node', (e) => {
+    const nid = e?.detail?.id;
+    if (nid) openOrFocusNode(nid);
+  });
+
+  // Keyboard shortcuts: 1..6 nodes, 0 overview, WASD/QE/RF flight nudge, Esc immediate soft landing
+  window.addEventListener('keydown', async (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      store.toast('ESC: Двухступенчатая мягкая посадка', 'warn');
+      await Api.stopMission();
+      await store.refreshState();
+      return;
+    }
+
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) {
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (e.key >= '1' && e.key <= '6') {
+      const idx = Number(e.key) - 1;
+      const nodeId = PANEL_ORDER[idx];
+      if (nodeId) {
+        e.preventDefault();
+        if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
+        openOrFocusNode(nodeId);
+      }
+      return;
+    }
+    if (e.key === '0') {
+      e.preventDefault();
+      manualExplode = 0;
+      applyCombinedExplode();
+      windowManager.closeAll();
+      sceneController.focusHotspot(null);
+      syncQuickDockActive();
+      return;
+    }
+
+    // Tactical WASD / Q / E / R / F micro-steps when airborne
+    const flyState = store.state?.drone?.fly_state || '';
+    if (flyState === 'IN_SKY' || flyState === 'ARMED') {
+      const k = e.key.toLowerCase();
+      const map = {
+        w: { fwd_m: 0.25, label: 'ВПЕРЁД +0.25 М' },
+        s: { fwd_m: -0.25, label: 'НАЗАД −0.25 М' },
+        a: { right_m: -0.25, label: 'ВЛЕВО −0.25 М' },
+        d: { right_m: 0.25, label: 'ВПРАВО +0.25 М' },
+        q: { yaw_deg: -30, label: 'КУРС −30°' },
+        e: { yaw_deg: 30, label: 'КУРС +30°' },
+        r: { up_m: 0.20, label: 'ВВЕРХ +0.20 М' },
+        f: { up_m: -0.20, label: 'ВНИЗ −0.20 М' },
+      };
+      if (map[k]) {
+        e.preventDefault();
+        const now = Date.now();
+        if (now - lastNudgeTs < 280) return;
+        lastNudgeTs = now;
+        const { label, ...step } = map[k];
+        store.toast(`ШАГ [${k.toUpperCase()}]: ${label}`, 'info');
+        await Api.nudge(step);
+        await store.refreshState();
+      }
+    }
+  });
+}
+
+function bootstrap() {
+  const canvasEl = $('#webgl-canvas');
+  const svgEl = $('#leader-svg');
+  const badgesEl = $('#hotspot-badges');
+  const windowsEl = $('#hud-windows');
+
+  leaderOverlay = new LeaderOverlay(svgEl, badgesEl, {
+    onHoverNode: (id) => sceneController.setHoveredHotspot(id),
+    onSelectNode: (id) => openOrFocusNode(id),
+    renderHoverCard: (id, bodyEl, st) => renderHoverCard(id, bodyEl, st, {
+      sceneController,
+      onOpenFull: (nid) => openOrFocusNode(nid),
+    }),
+  });
+  leaderOverlay.setVisible(false);
+
+  windowManager = new HudWindowManager(windowsEl, {
+    onFocusWindow: (id) => {
+      sceneController.focusHotspot(id);
+      syncQuickDockActive();
+    },
+    onCloseWindow: () => {
+      const openIds = windowManager.getOpenIds();
+      sceneController.focusHotspot(openIds.length ? openIds[openIds.length - 1] : null);
+      syncQuickDockActive();
+    },
+  });
+
+  sceneController.init(canvasEl, {
+    onLanded: () => {
+      document.body.classList.add('is-landed');
+      if ((window.scrollY || 0) <= window.innerHeight * 0.32) {
+        leaderOverlay.setVisible(true);
+      }
+    },
+    onHotspotHover: () => {
+      // LeaderOverlay receives hovered state on next animation frame
+    },
+    onHotspotClick: (id) => {
+      openOrFocusNode(id);
+    },
+    onFrame: (projectedNodes) => {
+      if (leaderOverlay) {
+        leaderOverlay.update(
+          projectedNodes,
+          store.state,
+          windowManager.getOpenIds(),
+          sceneController.hoveredHotspot
+        );
+      }
+    },
+  });
+
+  // If ?skip=1 bypassed landing choreography, reveal HUD immediately
+  if (sceneController.landed) {
+    document.body.classList.add('is-landed');
+    leaderOverlay.setVisible(true);
+  }
+
+  store.subscribe((st) => {
+    updateTopTelemetryBar(st);
+    renderToasts(st);
+    sceneController.syncTelemetry(st);
+    windowManager.updateAll(st);
+  });
+
+  bindGlobalControls();
+  bindScrollChoreography();
+
+  store.startPolling(950);
+  store.refreshWifi(false);
+  store.refreshRuns();
+
+  /* Студийные настройки (тема сцены, цвет корпуса, CAD-разбор) убраны
+     с главного экрана: открываются по ?studio=1 для отладки и демонстрации. */
+  if (/(^|[?&])studio=1/.test(location.search)) {
+    const pod = $('#studio-pod');
+    if (pod) pod.removeAttribute('hidden');
+    document.body.classList.add('studio-open');
+  }
+}
+
+bootstrap();

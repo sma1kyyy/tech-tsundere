@@ -1259,6 +1259,138 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
     margin-bottom: 10px;
   }
 
+  /* Preflight Readiness Checklist Strip */
+  .preflight-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border-radius: 11px;
+    background: rgba(7, 11, 26, 0.80);
+    border: 1px solid var(--border);
+    transition: border-color 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out);
+  }
+
+  .preflight-bar.pf-ready {
+    border-color: rgba(16, 185, 129, 0.44);
+    box-shadow: 0 0 16px rgba(16, 185, 129, 0.10);
+  }
+
+  .preflight-bar.pf-warn {
+    border-color: rgba(245, 158, 11, 0.46);
+  }
+
+  .preflight-bar.pf-err {
+    border-color: rgba(239, 68, 68, 0.52);
+    box-shadow: 0 0 16px rgba(239, 68, 68, 0.12);
+  }
+
+  .pf-chips-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    gap: 6px;
+  }
+
+  .pf-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4.5px 8px;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(18, 26, 56, 0.72);
+    border: 1px solid rgba(120, 150, 255, 0.20);
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: all 0.2s var(--ease-out);
+  }
+
+  .pf-chip.ok {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.48);
+    color: #6ee7b7;
+  }
+
+  .pf-chip.warn {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.48);
+    color: #fcd34d;
+  }
+
+  .pf-chip.err {
+    background: rgba(239, 68, 68, 0.18);
+    border-color: rgba(239, 68, 68, 0.54);
+    color: #fca5a5;
+  }
+
+  .pf-chip.sim {
+    background: rgba(139, 92, 246, 0.18);
+    border-color: rgba(139, 92, 246, 0.52);
+    color: #ddd6fe;
+  }
+
+  .pf-chip.cyan {
+    background: rgba(34, 211, 238, 0.15);
+    border-color: rgba(34, 211, 238, 0.46);
+    color: #7ef3ff;
+  }
+
+  .pf-blocker-note {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.36;
+    padding: 5px 9px;
+    border-radius: 7px;
+    background: rgba(18, 26, 56, 0.55);
+    border: 1px solid rgba(120, 150, 255, 0.18);
+    color: var(--text-dim);
+  }
+
+  .pf-blocker-note.hidden {
+    display: none;
+  }
+
+  .pf-blocker-note.ok {
+    background: rgba(16, 185, 129, 0.13);
+    border-color: rgba(16, 185, 129, 0.40);
+    color: #6ee7b7;
+  }
+
+  .pf-blocker-note.warn {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.44);
+    color: #fde68a;
+  }
+
+  .pf-blocker-note.err {
+    background: rgba(239, 68, 68, 0.17);
+    border-color: rgba(239, 68, 68, 0.52);
+    color: #fecaca;
+  }
+
+  .mission-stage-line {
+    font-size: 11.5px;
+    color: var(--text-dim);
+    margin-bottom: 8px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    background: rgba(8, 12, 28, 0.45);
+    border: 1px solid transparent;
+    transition: all 0.2s var(--ease-out);
+  }
+
+  .mission-stage-line.has-error {
+    color: #fecaca;
+    background: rgba(239, 68, 68, 0.17);
+    border-color: rgba(239, 68, 68, 0.54);
+    font-weight: 600;
+  }
+
   /* 3-Stage Soft Landing Visual Bar */
   .soft-land-bar {
     display: grid;
@@ -2079,6 +2211,19 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
             <button type="button" class="btn amber sm" id="btnQuickReconnectBanner" onclick="quickReconnectDrone()">⚡ Переподключить дрон в 1 клик</button>
           </div>
 
+          <!-- Preflight Readiness Checklist Strip -->
+          <div class="preflight-bar pf-warn" id="preflightBar" aria-live="polite">
+            <div class="pf-chips-grid">
+              <div class="pf-chip" id="pfLink" title="Канал связи с бортовым агентом БПЛА">🔗 Борт: Ожидание</div>
+              <div class="pf-chip" id="pfBatt" title="Напряжение 2S LiPo аккумулятора">🔋 АКБ: —</div>
+              <div class="pf-chip" id="pfNav" title="Статус оптического потока локальной навигации">🧭 Поток OPT: —</div>
+              <div class="pf-chip" id="pfCams" title="Статус видеопотоков MAIN и OPT">📷 Камеры: —</div>
+            </div>
+            <div class="pf-blocker-note warn" id="pfBlockerNote">
+              ⚠ Нет связи с бортом 10.42.0.1 — подключите Wi-Fi PMINI2-* или включите 3D Сим
+            </div>
+          </div>
+
           <div class="mission-cta-row">
             <button type="button" class="btn emerald lg" id="btnStartMission" onclick="startZoneMission()">
               ▶ СТАРТ ОБЛЁТА ЗОН
@@ -2088,7 +2233,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
             </button>
           </div>
 
-          <div style="font-size:11.5px;color:var(--text-dim);margin-bottom:8px;" id="missionStageLine">
+          <div class="mission-stage-line" id="missionStageLine">
             Миссия: ожидание старта · Посадка всегда трёхступенчатая мягкая
           </div>
 
@@ -2207,7 +2352,7 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
 
           <!-- Presets -->
           <div class="row" style="margin-bottom:8px;justify-content:center;">
-            <button type="button" class="btn cyan sm" onclick="applyZonePreset('patrol')">🛡 Патруль от сетки к сетке</button>
+            <button type="button" class="btn cyan sm" id="patrolNetPresetBtn" onclick="applyZonePreset('patrol')">🛡 Патруль от сетки к сетке</button>
             <button type="button" class="btn ghost sm" onclick="applyZonePreset('snake9')">Змейка 9 зон</button>
             <button type="button" class="btn ghost sm" onclick="applyZonePreset('cross5')">Крест 5 зон</button>
             <button type="button" class="btn ghost sm" onclick="applyZonePreset('center')">1 зона (тест)</button>
@@ -2242,7 +2387,8 @@ HTML_PAGE: str = r"""<!DOCTYPE html>
           </div>
 
           <div class="row" style="margin-bottom:6px;">
-            <button type="button" class="btn cyan sm" style="flex:1;" onclick="manualTakeoff()">🛫 Взлёт 1.2 м</button>
+            <button type="button" class="btn cyan sm" id="takeoffHoverBtn" style="flex:1;" onclick="manualTakeoff()" title="Ручной взлёт и зависание на высоте 1.20 м">🛫 Взлёт и зависание</button>
+            <button type="button" class="btn amber sm" id="brakeInPlaceBtn" style="flex:1;" onclick="triggerBrakeInPlace()" title="Экстренное торможение по курсу и удержание текущей точки">🛑 Стоп на месте</button>
             <button type="button" class="btn crimson sm" style="flex:1;" onclick="triggerSoftLanding()">🛬 Посадка</button>
           </div>
 
@@ -2567,6 +2713,14 @@ const state = {
   droneRender: { fwd: 0, right: 0, yaw: 0, relHeading: 0 },
   trail: [],
   gimbalAngle: 10,
+  lastBackendMainConnected: false,
+  lastBackendOptConnected: false,
+  lastLaunchError: '',
+  lastLaunchErrorTs: 0,
+  streamHealth: {
+    main: { bound: false, errored: false, loaded: false, prevBackendConnected: false, pendingReconnect: false, lastReloadTs: 0, healTimer: null },
+    opt:  { bound: false, errored: false, loaded: false, prevBackendConnected: false, pendingReconnect: false, lastReloadTs: 0, healTimer: null },
+  },
 };
 
 /* -------------------- Non-blocking Animated Toasts -------------------- */
@@ -2633,8 +2787,13 @@ function switchTab(tabName) {
   if (page) page.classList.add('active');
   if (btn) btn.classList.add('active');
 
-  if (tabName === 'flight' && !state.streamsAttached) {
-    reconnectStreams(true);
+  if (tabName === 'flight') {
+    if (!state.streamsAttached) {
+      softRefreshStreams(state.lastBackendMainConnected || state.lastBackendOptConnected || state.simEnabled);
+    } else {
+      ensureStreamAlive(document.getElementById('streamMain'), '/stream/main', state.lastBackendMainConnected, 'main');
+      ensureStreamAlive(document.getElementById('streamOpt'), '/stream/opt', state.lastBackendOptConnected, 'opt');
+    }
   }
   if (tabName === 'archive') {
     refreshArchiveRuns();
@@ -2832,7 +2991,7 @@ async function quickReconnectDrone() {
     showToast('БПЛА снова на связи ✓', `Подключено${ssidInfo} · Потоки MAIN и OPT обновлены`, 'ok', 4200);
     // Синхронизируем выбранную точку старта на свежезапущенный борт
     await pushStartPointToDrone(true);
-    reconnectStreams(true);
+    softRefreshStreams(true);
     await pollLiveState();
   } catch (err) {
     showToast('Сбой переподключения', String(err), 'err');
@@ -2933,7 +3092,7 @@ async function connectDroneDirect(autoOpenFlight = true) {
     }
     appendConnLog(`Борт ${host} подключён! Агент и видеопотоки активны.`);
     showToast('Борт подключён', `Связь с ${host} установлена, открываю полётную панель`, 'ok');
-    reconnectStreams(true);
+    softRefreshStreams(true);
     if (autoOpenFlight) {
       switchTab('flight');
     }
@@ -2993,9 +3152,9 @@ async function toggleSimulator() {
     }
     state.simEnabled = Boolean(res.enabled ?? res.sim_enabled ?? targetState);
     syncSimUi();
+    softRefreshStreams(state.simEnabled);
     if (state.simEnabled) {
       showToast('3D-Симулятор запущен', 'Две виртуальные камеры, подвес и YOLO26 готовы к полёту!', 'ok');
-      reconnectStreams(true);
       switchTab('flight');
     } else {
       showToast('3D-Симулятор выключен', 'Переключено на ожидание физического борта', 'info');
@@ -3138,34 +3297,127 @@ function toggleViewportFullscreen() {
   }
 }
 
-function reconnectStreams(silent = false) {
-  state.streamsAttached = true;
-  state.mainFallbackTried = false;
-  const ts = Date.now();
-  const imgMain = document.getElementById('streamMain');
-  const imgOpt = document.getElementById('streamOpt');
+const STREAM_HEAL_COOLDOWN_MS = 3500;
 
-  imgMain.onload = () => {
-    document.getElementById('standbyMain').classList.add('hidden');
+function bindStreamHandlers(imgEl, baseUrl, key) {
+  if (!imgEl) return null;
+  if (!state.streamHealth[key]) {
+    state.streamHealth[key] = {
+      bound: false,
+      errored: false,
+      loaded: false,
+      prevBackendConnected: false,
+      pendingReconnect: false,
+      lastReloadTs: 0,
+      healTimer: null,
+    };
+  }
+  const h = state.streamHealth[key];
+  if (h.bound) return h;
+  h.bound = true;
+  const standbyId = key === 'opt' ? 'standbyOpt' : 'standbyMain';
+
+  imgEl.onload = () => {
+    h.loaded = true;
+    h.errored = false;
+    document.getElementById(standbyId)?.classList.add('hidden');
   };
-  imgMain.onerror = () => {
-    if (!state.mainFallbackTried) {
-      state.mainFallbackTried = true;
-      imgMain.src = `/stream/video?t=${Date.now()}`;
-    } else {
-      document.getElementById('standbyMain').classList.remove('hidden');
+
+  imgEl.onerror = () => {
+    h.errored = true;
+    h.loaded = false;
+    document.getElementById(standbyId)?.classList.remove('hidden');
+    if (!h.healTimer) {
+      const elapsed = Date.now() - h.lastReloadTs;
+      const waitMs = Math.max(250, STREAM_HEAL_COOLDOWN_MS - elapsed);
+      h.healTimer = setTimeout(() => {
+        h.healTimer = null;
+        const backendUp = key === 'opt'
+          ? (state.lastBackendOptConnected || state.simEnabled)
+          : (state.lastBackendMainConnected || state.simEnabled);
+        if (h.errored && (backendUp || state.activeTab === 'flight')) {
+          ensureStreamAlive(imgEl, baseUrl, backendUp, key);
+        }
+      }, waitMs);
     }
   };
 
-  imgOpt.onload = () => {
-    document.getElementById('standbyOpt').classList.add('hidden');
-  };
-  imgOpt.onerror = () => {
-    document.getElementById('standbyOpt').classList.remove('hidden');
-  };
+  return h;
+}
 
-  imgMain.src = `/stream/main?t=${ts}`;
-  imgOpt.src = `/stream/opt?t=${ts}`;
+function ensureStreamAlive(imgEl, baseUrl, isBackendConnected, key) {
+  if (!imgEl) return;
+  const h = bindStreamHandlers(imgEl, baseUrl, key);
+  if (!h) return;
+
+  const connected = Boolean(isBackendConnected);
+  const justConnected = connected && !h.prevBackendConnected;
+  if (!connected) {
+    h.prevBackendConnected = false;
+  } else if (justConnected) {
+    h.prevBackendConnected = true;
+    h.pendingReconnect = true;
+  }
+
+  const standbyEl = document.getElementById(key === 'opt' ? 'standbyOpt' : 'standbyMain');
+  if (imgEl.naturalWidth > 0 && !h.errored) {
+    standbyEl?.classList.add('hidden');
+  } else if (!connected && (h.errored || imgEl.naturalWidth === 0)) {
+    standbyEl?.classList.remove('hidden');
+  }
+
+  const hasSrc = Boolean(imgEl.getAttribute('src'));
+  const needsReload =
+    h.pendingReconnect ||
+    (connected && (!hasSrc || imgEl.naturalWidth === 0 || h.errored)) ||
+    (h.errored && state.activeTab === 'flight');
+
+  if (!needsReload) return;
+
+  const now = Date.now();
+  if (now - h.lastReloadTs < STREAM_HEAL_COOLDOWN_MS) {
+    return;
+  }
+
+  h.lastReloadTs = now;
+  h.pendingReconnect = false;
+  h.errored = false;
+  state.streamsAttached = true;
+  imgEl.src = `${baseUrl}?t=${now}`;
+}
+
+function softRefreshStreams(expectConnected = true, forceManual = false) {
+  const now = Date.now();
+  const imgMain = document.getElementById('streamMain');
+  const imgOpt = document.getElementById('streamOpt');
+  state.streamsAttached = true;
+
+  for (const [imgEl, baseUrl, key] of [
+    [imgMain, '/stream/main', 'main'],
+    [imgOpt, '/stream/opt', 'opt'],
+  ]) {
+    if (!imgEl) continue;
+    const h = bindStreamHandlers(imgEl, baseUrl, key);
+    if (!forceManual && h && (now - h.lastReloadTs < 600)) {
+      continue;
+    }
+    if (h) {
+      if (h.healTimer) {
+        clearTimeout(h.healTimer);
+        h.healTimer = null;
+      }
+      h.lastReloadTs = now;
+      h.errored = false;
+      h.pendingReconnect = false;
+      h.prevBackendConnected = Boolean(expectConnected);
+    }
+    imgEl.src = `${baseUrl}?t=${now}`;
+  }
+}
+
+function reconnectStreams(silent = false) {
+  const expectUp = Boolean(state.lastBackendMainConnected || state.lastBackendOptConnected || state.simEnabled);
+  softRefreshStreams(expectUp, true);
   if (!silent) {
     showToast('Видеопотоки обновлены', 'Переподключение /stream/main и /stream/opt', 'info', 2200);
   }
@@ -3803,7 +4055,37 @@ function applyZonePreset(preset) {
   requestAnimationFrame(drawFrame);
 })();
 
-/* -------------------- Mission Start / Soft Landing / Micro-Nudge -------------------- */
+/* -------------------- Mission Start / Soft Landing / Brake / Micro-Nudge -------------------- */
+function setMissionStageError(errText) {
+  const clean = String(errText || 'Проверьте готовность борта').trim();
+  state.lastLaunchError = clean;
+  state.lastLaunchErrorTs = Date.now();
+  const stageEl = document.getElementById('missionStageLine');
+  if (stageEl) {
+    stageEl.textContent = /^[⚠⛔]/.test(clean) ? clean : `⛔ Отказ запуска: ${clean}`;
+    stageEl.classList.add('has-error');
+  }
+}
+
+function clearMissionStageError() {
+  state.lastLaunchError = '';
+  state.lastLaunchErrorTs = 0;
+  const stageEl = document.getElementById('missionStageLine');
+  if (stageEl) {
+    stageEl.classList.remove('has-error');
+  }
+}
+
+function extractApiError(res, fallbackMsg) {
+  if (res && typeof res.error === 'string' && res.error.trim()) {
+    return res.error.trim();
+  }
+  if (res && Array.isArray(res.blockers) && res.blockers.length) {
+    return res.blockers.map(b => (typeof b === 'string' ? b : (b?.message || b?.reason || ''))).filter(Boolean).join(' · ');
+  }
+  return fallbackMsg;
+}
+
 async function startZoneMission() {
   if (!state.selectedZones.length) {
     showToast('Выберите зоны облёта', 'Отметьте хотя бы одну зону на радаре 3×3 м', 'warn');
@@ -3838,12 +4120,20 @@ async function startZoneMission() {
       nose_first,
     });
     if (!res.ok) {
-      showToast('Старт отклонён', res.error || 'Проверьте готовность борта', 'err');
+      const errMsg = extractApiError(res, 'Проверьте готовность борта');
+      setMissionStageError(errMsg);
+      showToast('Старт отклонён', errMsg, 'err', 5200);
       return;
     }
+    clearMissionStageError();
     state.trail = [];
+    const stageEl = document.getElementById('missionStageLine');
+    if (stageEl) {
+      stageEl.textContent = `Миссия запущена ▶ Автономный облёт ${zones.length} зон...`;
+    }
     showToast('Миссия выполняется ▶', `Автономный облёт ${zones.length} зон запущен`, 'ok');
   } catch (err) {
+    setMissionStageError(String(err));
     showToast('Ошибка запуска миссии', String(err), 'err');
   }
 }
@@ -3870,12 +4160,39 @@ async function manualTakeoff() {
   try {
     const res = await apiJson('/api/drone/flight/takeoff', 'POST', { altitude_m: 1.2, start_pos });
     if (!res.ok) {
-      showToast('Взлёт отклонён', res.error || 'Проверьте связь и заряд АКБ', 'err');
+      const errMsg = extractApiError(res, 'Проверьте связь и заряд АКБ');
+      setMissionStageError(errMsg);
+      showToast('Взлёт отклонён', errMsg, 'err', 5200);
     } else {
+      clearMissionStageError();
+      const stageEl = document.getElementById('missionStageLine');
+      if (stageEl) {
+        stageEl.textContent = 'Ручной режим: взлёт и зависание на высоте 1.20 м';
+      }
       showToast('Взлёт выполнен 🛫', 'Дрон стабилизирован на 1.2 м', 'ok');
     }
   } catch (err) {
+    setMissionStageError(String(err));
     showToast('Ошибка взлёта', String(err), 'err');
+  }
+}
+
+async function triggerBrakeInPlace() {
+  const btn = document.getElementById('brakeInPlaceBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/drone/flight/obstacle_brake', 'POST', {});
+    if (res.ok === false) {
+      const errMsg = extractApiError(res, 'Борт не в полёте или недоступен');
+      showToast('Стоп на месте отклонён', errMsg, 'warn', 3400);
+      return;
+    }
+    showToast('🛑 Стоп на месте', 'Удержание текущей точки (тормоз по курсу)', 'warn', 3200);
+    appendConnLog('Команда экстренного удержания точки (obstacle_brake): тормоз по курсу.');
+  } catch (err) {
+    showToast('Ошибка торможения', String(err), 'err');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -3928,6 +4245,222 @@ function updateSoftLandingSteps(missionStage, explicitStep = 0, heightM = null) 
   }
 }
 
+/* -------------------- Preflight Readiness Checklist Strip -------------------- */
+function updatePreflightChecklist(d, st, vis, isSim, isRelay) {
+  const barEl = document.getElementById('preflightBar');
+  const linkEl = document.getElementById('pfLink');
+  const battEl = document.getElementById('pfBatt');
+  const navEl = document.getElementById('pfNav');
+  const camsEl = document.getElementById('pfCams');
+  const noteEl = document.getElementById('pfBlockerNote');
+  if (!barEl || !linkEl || !battEl || !navEl || !camsEl || !noteEl) return;
+
+  const pf = (d && typeof d.preflight === 'object' && d.preflight !== null) ? d.preflight : null;
+  const pfChecks = (pf && typeof pf.checks === 'object' && pf.checks !== null) ? pf.checks : null;
+  const linkCheck = typeof pfChecks?.link === 'boolean' ? pfChecks.link : null;
+  const battCheck = typeof pfChecks?.battery === 'boolean'
+    ? pfChecks.battery
+    : (typeof pf?.battery_ok === 'boolean' ? pf.battery_ok : null);
+  const navCheck = typeof pfChecks?.nav_opt === 'boolean'
+    ? pfChecks.nav_opt
+    : (typeof pf?.nav_ok === 'boolean' ? pf.nav_ok : null);
+  const camsCheck = typeof pfChecks?.cameras === 'boolean' ? pfChecks.cameras : null;
+
+  const hasTelemetry = Boolean(st && st.fly_state && st.connected !== false);
+  const droneOnline = Boolean(linkCheck !== false && (isSim || (isRelay && hasTelemetry) || hasTelemetry || linkCheck === true));
+
+  // 1. Link Chip (#pfLink)
+  if (isSim) {
+    linkEl.textContent = '🔗 Борт: 3D Сим';
+    linkEl.className = linkCheck === false ? 'pf-chip err' : 'pf-chip sim';
+  } else if (linkCheck === false) {
+    linkEl.textContent = hasTelemetry ? '🔗 Борт: Нет связи' : '🔗 Борт: Ожидание';
+    linkEl.className = hasTelemetry ? 'pf-chip err' : 'pf-chip warn';
+  } else if (isRelay && (hasTelemetry || linkCheck === true)) {
+    linkEl.textContent = '🔗 Борт: Облако';
+    linkEl.className = 'pf-chip cyan';
+  } else if (hasTelemetry || linkCheck === true) {
+    linkEl.textContent = '🔗 Борт: Онлайн';
+    linkEl.className = 'pf-chip ok';
+  } else {
+    linkEl.textContent = '🔗 Борт: Ожидание';
+    linkEl.className = 'pf-chip warn';
+  }
+
+  // 2. Battery Chip (#pfBatt)
+  const bv = (st && typeof st.battery_v === 'number' && st.battery_v > 0) ? st.battery_v : null;
+  if (bv !== null) {
+    battEl.textContent = `🔋 АКБ: ${bv.toFixed(2)} В`;
+    if (battCheck === false || bv < 7.15) {
+      battEl.className = 'pf-chip err';
+    } else if (bv < 7.45) {
+      battEl.className = 'pf-chip warn';
+    } else {
+      battEl.className = 'pf-chip ok';
+    }
+  } else if (isSim) {
+    battEl.textContent = '🔋 АКБ: 8.15 В';
+    battEl.className = 'pf-chip ok';
+  } else if (battCheck === true) {
+    battEl.textContent = '🔋 АКБ: OK';
+    battEl.className = 'pf-chip ok';
+  } else if (battCheck === false && hasTelemetry) {
+    battEl.textContent = '🔋 АКБ: Нет данных';
+    battEl.className = 'pf-chip err';
+  } else {
+    battEl.textContent = '🔋 АКБ: —';
+    battEl.className = 'pf-chip';
+  }
+
+  // 3. Optical Flow / Local Navigation Chip (#pfNav)
+  const navSys = String(st?.nav_system || 'OPT').trim().toUpperCase();
+  const rawNav = String(st?.nav_status || '').trim().toUpperCase();
+  const badNavSet = new Set(['NO_DATA', 'ERROR', 'FAIL', 'LOST', 'NONE', 'BAD']);
+  const okNavSet = new Set(['OK', 'READY', 'STABLE', 'ACTIVE', 'GOOD', 'TRACKING']);
+
+  if (hasTelemetry) {
+    if (!rawNav || rawNav === '—' || rawNav === '-') {
+      navEl.textContent = `🧭 Поток ${navSys}: —`;
+      navEl.className = (isSim || navCheck === true) ? 'pf-chip ok' : (navCheck === false ? 'pf-chip err' : 'pf-chip warn');
+    } else {
+      navEl.textContent = `🧭 ${navSys}: ${rawNav}`;
+      if (navCheck === false || (!isSim && badNavSet.has(rawNav))) {
+        navEl.className = 'pf-chip err';
+      } else if (isSim || navCheck === true || okNavSet.has(rawNav)) {
+        navEl.className = 'pf-chip ok';
+      } else {
+        navEl.className = 'pf-chip warn';
+      }
+    }
+  } else if (isSim || navCheck === true) {
+    navEl.textContent = '🧭 OPT: OK';
+    navEl.className = 'pf-chip ok';
+  } else {
+    navEl.textContent = '🧭 Поток OPT: —';
+    navEl.className = 'pf-chip';
+  }
+
+  // 4. Dual Cameras Chip (#pfCams)
+  const hasMainConnFlag = Boolean(vis && typeof vis.main_connected === 'boolean');
+  const mainVisConn = hasMainConnFlag
+    ? vis.main_connected
+    : Boolean(vis?.stream_connected || Number(vis?.main_fps ?? 0) > 0);
+  const hasOptConnFlag = Boolean(vis && typeof vis.opt_connected === 'boolean');
+  const optVisConn = hasOptConnFlag
+    ? vis.opt_connected
+    : Boolean(vis?.opt_stream_connected || Number(vis?.opt_fps ?? 0) > 0);
+
+  const mainOk = Boolean(
+    st?.main_shm_ready !== false && (
+      isSim
+        ? st?.camera_ok !== false
+        : (hasMainConnFlag
+            ? (vis.main_connected || (st?.camera_ok === true && !vis.stream_connected))
+            : (mainVisConn || st?.camera_ok === true))
+    )
+  );
+  const optOk = Boolean(
+    st?.opt_shm_ready !== false && (
+      isSim
+        ? st?.opt_camera_ok !== false
+        : (hasOptConnFlag
+            ? (vis.opt_connected || (st?.opt_camera_ok === true && !vis.stream_connected))
+            : (optVisConn || st?.opt_camera_ok === true))
+    )
+  );
+  if (camsCheck === true || (camsCheck !== false && mainOk && optOk)) {
+    camsEl.textContent = '📷 MAIN + OPT OK';
+    camsEl.className = 'pf-chip ok';
+  } else if (mainOk && !optOk) {
+    camsEl.textContent = '📷 MAIN OK · OPT —';
+    camsEl.className = 'pf-chip warn';
+  } else if (!mainOk && optOk) {
+    camsEl.textContent = '📷 MAIN — · OPT OK';
+    camsEl.className = 'pf-chip warn';
+  } else if (hasTelemetry || camsCheck === false) {
+    camsEl.textContent = '📷 Камеры: Ожидание';
+    camsEl.className = 'pf-chip warn';
+  } else {
+    camsEl.textContent = '📷 Камеры: —';
+    camsEl.className = 'pf-chip';
+  }
+
+  // 5. Blocker / Readiness Note (#pfBlockerNote)
+  const serverBlockers = [];
+  if (pf) {
+    if (Array.isArray(pf.blockers)) {
+      for (const b of pf.blockers) {
+        const s = typeof b === 'string' ? b : (b?.message || b?.reason || b?.text || '');
+        if (s && String(s).trim()) serverBlockers.push(String(s).trim());
+      }
+    } else if (typeof pf.blockers === 'string' && pf.blockers.trim()) {
+      serverBlockers.push(pf.blockers.trim());
+    } else if (typeof pf.error === 'string' && pf.error.trim()) {
+      serverBlockers.push(pf.error.trim());
+    }
+  }
+
+  const serverWarnings = [];
+  if (pf && Array.isArray(pf.warnings)) {
+    for (const w of pf.warnings) {
+      const s = typeof w === 'string' ? w : (w?.message || w?.reason || w?.text || '');
+      if (s && String(s).trim()) serverWarnings.push(String(s).trim());
+    }
+  }
+
+  const clientBlockers = [];
+  const clientWarnings = [];
+  const hostLabel = d?.host || document.getElementById('droneHost')?.value?.trim() || '10.42.0.1';
+
+  if (!droneOnline) {
+    clientBlockers.push(`Нет связи с бортом ${hostLabel} — подключите Wi-Fi PMINI2-*`);
+  } else if (!isSim) {
+    if (badNavSet.has(rawNav)) {
+      clientBlockers.push(`Взлёт заблокирован: ${navSys} ${rawNav} — осветите пол под нижней камерой`);
+    }
+    if (bv !== null && bv < 7.15) {
+      clientBlockers.push(`Взлёт заблокирован: критический заряд АКБ (${bv.toFixed(2)} В) — замените батарею`);
+    } else if (bv !== null && bv < 7.42) {
+      clientWarnings.push(`Низкий заряд АКБ (${bv.toFixed(2)} В) — рекомендуется свежий аккумулятор`);
+    }
+    if (!mainOk && !optOk) {
+      clientWarnings.push('Ожидание запуска видеопотоков MAIN и OPT...');
+    } else if (!optOk) {
+      clientWarnings.push('Ожидание потока нижней камеры OPT (-90° сканер мусора)...');
+    }
+  }
+
+  const explicitServerReady = Boolean(
+    pf &&
+    (pf.ready_to_fly === true || pf.ready === true || pf.ok === true) &&
+    !serverBlockers.length
+  );
+  const explicitServerNotReady = Boolean(pf && pf.ready_to_fly === false);
+  if (explicitServerNotReady && !serverBlockers.length && !clientBlockers.length) {
+    if (linkCheck === false) clientBlockers.push(`Нет связи с бортом ${hostLabel}`);
+    if (battCheck === false) clientBlockers.push('Не пройдена проверка напряжения АКБ');
+    if (navCheck === false) clientBlockers.push(`Оптическая навигация ${navSys} не готова`);
+    if (camsCheck === false) clientBlockers.push('Камеры MAIN / OPT ещё не передают кадры');
+  }
+  const blockers = serverBlockers.length ? serverBlockers : (explicitServerReady ? [] : clientBlockers);
+  const warnings = serverWarnings.length ? serverWarnings : clientWarnings;
+  const withWarnIcon = txt => (/^[⚠⛔✓]/.test(txt) ? txt : `⚠ ${txt}`);
+
+  if (blockers.length > 0 || explicitServerNotReady) {
+    noteEl.textContent = withWarnIcon(blockers.length ? blockers.join(' · ') : 'Борт ещё не готов к взлёту');
+    noteEl.className = !droneOnline ? 'pf-blocker-note warn' : 'pf-blocker-note err';
+    barEl.className = !droneOnline ? 'preflight-bar pf-warn' : 'preflight-bar pf-err';
+  } else if (warnings.length > 0 && !explicitServerReady) {
+    noteEl.textContent = withWarnIcon(warnings[0]);
+    noteEl.className = 'pf-blocker-note warn';
+    barEl.className = 'preflight-bar pf-warn';
+  } else {
+    noteEl.textContent = '✓ Борт готов к автономному взлёту (MAIN +10° курс · OPT -90° сканер)';
+    noteEl.className = 'pf-blocker-note ok';
+    barEl.className = 'preflight-bar pf-ready';
+  }
+}
+
 /* =========================================================================
    LIVE STATE POLLING (1 Hz / Smooth Telemetry & Artificial Horizon)
    ========================================================================= */
@@ -3977,6 +4510,32 @@ async function pollLiveState() {
     if (offBar) {
       const droneOnline = isSim || Boolean(st && st.fly_state);
       offBar.style.display = droneOnline ? 'none' : 'flex';
+    }
+
+    // Update Preflight Readiness Bar & Auto-Heal Both MJPEG Streams
+    updatePreflightChecklist(d, st, vis, isSim, isRelay);
+
+    const hasMainConn = Boolean(vis && typeof vis.main_connected === 'boolean');
+    const mainBackendConnected = Boolean(
+      isSim ||
+      (hasMainConn ? vis.main_connected : vis?.stream_connected) ||
+      (isRelay && vis?.main_connected !== false && Number(vis?.main_fps ?? (hasMainConn ? 0 : vis?.vision_fps) ?? 0) > 0)
+    );
+    const optBackendConnected = Boolean(
+      isSim ||
+      vis?.opt_connected ||
+      vis?.opt_stream_connected ||
+      (isRelay && Number(vis?.opt_fps ?? 0) > 0)
+    );
+    state.lastBackendMainConnected = mainBackendConnected;
+    state.lastBackendOptConnected = optBackendConnected;
+
+    ensureStreamAlive(document.getElementById('streamMain'), '/stream/main', mainBackendConnected, 'main');
+    ensureStreamAlive(document.getElementById('streamOpt'), '/stream/opt', optBackendConnected, 'opt');
+
+    if (!(st && st.fly_state) && !isSim) {
+      state.droneTarget.connected = false;
+      state.droneTarget.inSky = false;
     }
 
     // Drone Telemetry Update
@@ -4078,9 +4637,25 @@ async function pollLiveState() {
       sb.className = servoOk ? 'badge emerald mono' : 'badge crimson mono';
 
       // Mission Stage & 3-Stage Soft Landing Indicator
-      const stageTxt = `Этап: ${st.mission_stage || 'idle'} · Зона: ${st.current_zone || '—'} (${st.zones_done ?? 0}/${st.zones_total ?? 0})` +
-        (st.last_error ? ` · ⚠ ${st.last_error}` : '');
-      document.getElementById('missionStageLine').textContent = stageTxt;
+      const activeFlightNow =
+        st.fly_state === 'IN_SKY' ||
+        (st.mission_stage && !['idle', 'done', 'error', 'aborted'].includes(String(st.mission_stage).toLowerCase()));
+      if (activeFlightNow) {
+        clearMissionStageError();
+      }
+
+      const stageEl = document.getElementById('missionStageLine');
+      const keepLaunchErr =
+        state.lastLaunchError &&
+        !activeFlightNow &&
+        (Date.now() - state.lastLaunchErrorTs < 25000);
+
+      if (!keepLaunchErr && stageEl) {
+        const stageTxt = `Этап: ${st.mission_stage || 'idle'} · Зона: ${st.current_zone || '—'} (${st.zones_done ?? 0}/${st.zones_total ?? 0})` +
+          (st.last_error ? ` · ⚠ ${st.last_error}` : '');
+        stageEl.textContent = stageTxt;
+        stageEl.classList.toggle('has-error', Boolean(st.last_error));
+      }
       updateSoftLandingSteps(st.mission_stage, st.soft_land_step || 0, tofM);
 
       if ((st.current_zone || '') !== state.activeZoneName) {
@@ -4150,11 +4725,16 @@ async function pollLiveState() {
       document.getElementById('visionPerfSummary').textContent =
         `MAIN: ${mainFps.toFixed(1)} FPS${optFps > 0 ? ` · OPT: ${optFps.toFixed(1)} FPS` : ''} · YOLO: ${yoloMs.toFixed(0)} мс`;
 
-      // Auto-hide standby overlays if streams report connected
-      if (vis.stream_connected || vis.main_connected) {
+      // Standby visibility is managed cleanly by ensureStreamAlive() + onload/onerror
+      const imgMainEl = document.getElementById('streamMain');
+      const imgOptEl = document.getElementById('streamOpt');
+      const mainStreamConnected = (vis && typeof vis.main_connected === 'boolean')
+        ? vis.main_connected
+        : Boolean(vis.stream_connected);
+      if (mainStreamConnected && imgMainEl && imgMainEl.naturalWidth > 0 && !state.streamHealth.main.errored) {
         document.getElementById('standbyMain').classList.add('hidden');
       }
-      if (vis.opt_connected || vis.opt_stream_connected) {
+      if ((vis.opt_connected || vis.opt_stream_connected) && imgOptEl && imgOptEl.naturalWidth > 0 && !state.streamHealth.opt.errored) {
         document.getElementById('standbyOpt').classList.add('hidden');
       }
 
@@ -4552,6 +5132,8 @@ document.addEventListener('keydown', e => {
 });
 
 /* -------------------- Boot Sequence -------------------- */
+bindStreamHandlers(document.getElementById('streamMain'), '/stream/main', 'main');
+bindStreamHandlers(document.getElementById('streamOpt'), '/stream/opt', 'opt');
 renderZoneMatrix();
 updateStartPosUi();
 previewGimbalAngle(10);
