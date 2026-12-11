@@ -135,6 +135,7 @@ export const store = {
     drone: null,
     vision: null,
     preflight: null,
+    explorer: null,
     wifiCurrent: null,
     wifiNetworks: [],
     wifiScanning: false,
@@ -299,6 +300,7 @@ export const store = {
         this.state.drone = data.drone || null;
         this.state.vision = data.vision || null;
         this.state.preflight = data.preflight || null;
+        this.state.explorer = data.explorer || null;
         this.state.lastUpdated = Date.now();
 
         this.notify();
@@ -682,6 +684,25 @@ export const Api = {
       body: {},
       timeoutMs: 30000
     });
+  },
+
+  startVisionExplore(opts = {}) {
+    return httpJson('/api/explore/start', {
+      method: 'POST',
+      body: opts,
+      timeoutMs: 15000
+    });
+  },
+
+  stopVisionExplore() {
+    return httpJson('/api/explore/stop', {
+      method: 'POST',
+      body: {}
+    });
+  },
+
+  getExploreStatus() {
+    return httpJson('/api/explore/status');
   },
 
   configureVision(cfg = {}) {

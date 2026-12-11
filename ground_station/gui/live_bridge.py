@@ -38,7 +38,9 @@ if str(ROOT) not in sys.path:
 
 from ground_station.gui.sim_engine import PioneerSimulator  # noqa: E402
 from ground_station.gui.uplink_relay import UplinkRelayClient, normalize_server_url  # noqa: E402
+from ground_station.gui.vision_explorer import VisionExplorer  # noqa: E402
 from ground_station.mapping.mapper import CameraModel  # noqa: E402
+from ground_station.vision.forward_net_scanner import ForwardNetScanner  # noqa: E402
 
 DEFAULT_RECEIVED_DIR = ROOT / "pioneer_kit" / "received"
 LIVE_CAPTURES_DIR = DEFAULT_RECEIVED_DIR / "live_session"
@@ -537,12 +539,35 @@ class DroneBridge:
         self._map_lock = threading.Lock()
         self.live_map_items: List[Dict[str, Any]] = []
 
+        # Визуальный сканер сетки/препятствий передней камеры MAIN и автономный исследователь + 3D-карта
+        self._net_scanner = ForwardNetScanner()
+        self.explorer = VisionExplorer(self, self.received_dir)
+
         if self.sim_enabled:
             self.ensure_vision_running()
+
+    def _load_control_token(self) -> str:
+        tok = os.environ.get("DRONE_CONTROL_TOKEN", "").strip()
+        if tok:
+            return tok
+        tok_file = os.environ.get("DRONE_CONTROL_TOKEN_FILE", "").strip()
+        if tok_file:
+            p = Path(tok_file).expanduser()
+            if p.is_file():
+                try:
+                    return p.read_text(encoding="utf-8").strip()
+                except Exception:
+                    pass
+        return ""
 
     def close(self) -> None:
         self._closed = True
         self._vision_running = False
+        try:
+            if self.explorer.active:
+                self.explorer.stop()
+        except Exception:
+            pass
         self.sim._running = False
         self._outbox_wake.set()
         try:
@@ -805,11 +830,15 @@ class DroneBridge:
 
     def agent_post_json(self, path: str, payload: Dict[str, Any], timeout: float = 5.0) -> Dict[str, Any]:
         raw = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        token = self._load_control_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         status, resp_bytes = self._drone_http_request(
             "POST",
             path,
             body=raw,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             timeout=timeout,
         )
         if status >= 400:
@@ -1339,6 +1368,7 @@ class DroneBridge:
                     and cur_st.get("arbitrary_start_fix") is True
                     and cur_st.get("nose_first_fix") is True
                     and cur_st.get("no_mpph264_conflict") is True
+                    and cur_st.get("onboard_vision_explore") is True
                     and cur_st.get("main_shm_ready", True) is not False
                     and cur_st.get("opt_shm_ready", True) is not False
                 ):
@@ -1469,12 +1499,16 @@ expect {{
             tail = "\n".join(self._agent_tail)
             return {"ok": False, "error": f"Таймаут старта drone_agent.py (:{self.agent_port}). Лог: {tail[-250:]}"}
 
-    def sync_outbox_once(self) -> int:
-        """Скачивает недостающие файлы завершённых вылетов с борта (:8866/runs) в pioneer_kit/received/<run_id>/."""
+    def sync_outbox_once(self, only_run_id: Optional[str] = None) -> int:
+        """
+        Скачивает все файлы завершённых вылетов с борта (:8866/runs) в pioneer_kit/received/<run_id>/,
+        включая 3D-модели (.obj/.mtl/.ply), crops/*.jpg и проверку целостности по manifest_sha256.json.
+        Устойчив к обрывам Wi-Fi: битые или недокачанные файлы автоматически докачиваются при следующем проходе.
+        """
         if self.sim_enabled or self.is_relay_receiving():
             return 0
         try:
-            data = self.agent_get_json("/runs", timeout=2.0)
+            data = self.agent_get_json("/runs", timeout=2.5)
         except Exception:
             return 0
 
@@ -1482,12 +1516,17 @@ expect {{
         if not isinstance(runs, list):
             return 0
 
+        import hashlib as _hashlib
+
+        allowed_ext = (".jpg", ".json", ".csv", ".obj", ".mtl", ".ply")
         downloaded = 0
         for entry in runs:
             if not isinstance(entry, dict):
                 continue
             run_id = str(entry.get("run") or "").strip()
             if not run_id or "/" in run_id or "\\" in run_id or run_id.startswith("."):
+                continue
+            if only_run_id and run_id != only_run_id:
                 continue
             files = entry.get("files")
             if not isinstance(files, list) or not files:
@@ -1498,32 +1537,63 @@ expect {{
                 continue
             run_dir.mkdir(parents=True, exist_ok=True)
 
-            for fname_raw in files:
-                fname = str(fname_raw or "").strip()
-                if not fname or "/" in fname or "\\" in fname or fname.startswith("."):
-                    continue
-                if not (
-                    fname == "run.json"
-                    or fname == "telemetry.csv"
-                    or (fname.startswith("frame_") and fname.endswith(".jpg"))
-                    or (fname.startswith("opt_") and fname.endswith(".jpg"))
-                    or fname.endswith((".jpg", ".json", ".csv"))
-                ):
-                    continue
-
-                dest = run_dir / fname
-                if dest.is_file() and dest.stat().st_size > 0:
-                    continue
-
+            # Сначала качаем manifest_sha256.json (если есть), чтобы верифицировать целостность каждого файла
+            expected_sha: Dict[str, str] = {}
+            if "manifest_sha256.json" in files:
+                m_dest = run_dir / "manifest_sha256.json"
                 try:
-                    status, blob = self._drone_http_request("GET", f"/runs/{run_id}/{fname}", timeout=4.0)
-                    if status == 200 and blob:
-                        tmp = dest.with_suffix(dest.suffix + ".tmp")
-                        tmp.write_bytes(blob)
-                        tmp.replace(dest)
-                        downloaded += 1
+                    st_m, blob_m = self._drone_http_request("GET", f"/runs/{run_id}/manifest_sha256.json", timeout=4.0)
+                    if st_m == 200 and blob_m:
+                        parsed_m = json.loads(blob_m.decode("utf-8"))
+                        if isinstance(parsed_m, dict) and isinstance(parsed_m.get("files"), dict):
+                            expected_sha = {str(k): str(v) for k, v in parsed_m["files"].items()}
+                            m_dest.write_bytes(blob_m)
                 except Exception:
+                    if m_dest.is_file():
+                        try:
+                            parsed_m = json.loads(m_dest.read_text(encoding="utf-8"))
+                            expected_sha = {str(k): str(v) for k, v in (parsed_m.get("files") or {}).items()}
+                        except Exception:
+                            pass
+
+            for fname_raw in files:
+                fname = str(fname_raw or "").strip().lstrip("/")
+                if not fname or fname == "manifest_sha256.json" or "\\" in fname or ".." in fname:
                     continue
+                parts = fname.split("/")
+                if len(parts) > 2 or any(not p or p.startswith(".") for p in parts):
+                    continue
+                if not fname.lower().endswith(allowed_ext):
+                    continue
+
+                dest = (run_dir / fname).resolve()
+                if run_dir not in dest.parents:
+                    continue
+
+                # Если файл уже есть и его SHA-256 совпадает с манифестом (или манифеста нет) — пропускаем
+                if dest.is_file() and dest.stat().st_size > 0:
+                    exp = expected_sha.get(fname)
+                    if not exp:
+                        continue
+                    cur_sha = _hashlib.sha256(dest.read_bytes()).hexdigest()
+                    if cur_sha == exp:
+                        continue
+
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                for _attempt in range(2):
+                    try:
+                        status, blob = self._drone_http_request("GET", f"/runs/{run_id}/{fname}", timeout=5.0)
+                        if status == 200 and blob:
+                            exp = expected_sha.get(fname)
+                            if exp and _hashlib.sha256(blob).hexdigest() != exp:
+                                continue  # Повреждение при передаче -> повтор
+                            tmp = dest.with_suffix(dest.suffix + ".tmp")
+                            tmp.write_bytes(blob)
+                            tmp.replace(dest)
+                            downloaded += 1
+                            break
+                    except Exception:
+                        continue
         return downloaded
 
     def _auto_bootstrap_loop(self) -> None:
@@ -1985,40 +2055,55 @@ expect {{
                 enc_main: Optional[bytes] = None
                 enc_opt: Optional[bytes] = None
 
-                # Определяем угол подвеса и дистанцию до сетки по курсу для навигационной камеры MAIN (+10°)
+                # Визуальный анализ передней камеры MAIN (+10°): реальная детекция сетки, стыка пола и препятствий YOLO
                 st_now = self._fast_cached_drone_status() or {}
                 cur_gimbal = float(st_now.get("gimbal_deg") if st_now.get("gimbal_deg") is not None else 10.0)
+                cur_alt = float(st_now.get("dist_m") or (st_now.get("nose_position") or [0, 0, 1.4])[2] or 1.4)
                 net_ahead_m = st_now.get("net_ahead_m")
                 main_is_forward = cur_gimbal >= -20.0
 
-                obs_list: List[str] = []
-                obstacle_close = False
                 if main_bgr is not None and main_is_forward:
-                    mh, mw = main_bgr.shape[:2]
-                    frame_area = max(1.0, float(mh * mw))
-                    for d in draw_main_dets:
-                        bx1, by1, bx2, by2 = [int(v) for v in d["bbox"]]
-                        b_area = max(0.0, float(bx2 - bx1) * float(by2 - by1)) / frame_area
-                        bcx = (bx1 + bx2) * 0.5 / max(1.0, float(mw))
-                        obs_list.append(str(d.get("class", "obj")))
-                        # Крупный объект прямо по курсу в центральных 56% кадра -> близкое препятствие
-                        if b_area >= 0.16 and 0.22 <= bcx <= 0.78:
-                            obstacle_close = True
-
-                guard_status = "clear"
-                if obstacle_close or (isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.68):
-                    guard_status = "brake"
-                elif isinstance(net_ahead_m, (int, float)) and net_ahead_m <= 0.96:
-                    guard_status = "turn_zone"
-
-                fwd_guard_obj = {
-                    "net_ahead_m": round(float(net_ahead_m), 2) if isinstance(net_ahead_m, (int, float)) else None,
-                    "status": guard_status,
-                    "obstacle_ahead": obstacle_close,
-                    "gimbal_deg": round(cur_gimbal, 1),
-                    "main_role": "navigation_forward" if main_is_forward else "oblique_scan",
-                    "obstacles": obs_list[:5],
-                }
+                    scan_res = self._net_scanner.analyze(
+                        main_bgr,
+                        altitude_m=max(0.25, cur_alt),
+                        gimbal_deg=cur_gimbal,
+                        yolo_dets=draw_main_dets,
+                        is_simulator=bool(self.sim_enabled),
+                        telemetry_net_hint_m=net_ahead_m,
+                    )
+                    vis_dist = scan_res.get("visual_wall_dist_m")
+                    eff_net = vis_dist if isinstance(vis_dist, (int, float)) else (
+                        round(float(net_ahead_m), 2) if isinstance(net_ahead_m, (int, float)) else None
+                    )
+                    fwd_guard_obj = {
+                        "net_ahead_m": eff_net,
+                        "visual_wall_dist_m": vis_dist,
+                        "mesh_pitch_px": scan_res.get("mesh_pitch_px"),
+                        "net_detected": bool(scan_res.get("net_detected")),
+                        "net_confidence": scan_res.get("net_confidence", 0.0),
+                        "border_y_px": scan_res.get("border_y_px"),
+                        "wall_angle_deg": scan_res.get("wall_angle_deg", 0.0),
+                        "sector_clearance": scan_res.get("sector_clearance"),
+                        "recommended_action": scan_res.get("recommended_action", "ADVANCE"),
+                        "status": scan_res.get("status", "clear"),
+                        "obstacle_ahead": bool(scan_res.get("obstacle_ahead")),
+                        "wall_reached": bool(scan_res.get("wall_reached")),
+                        "gimbal_deg": round(cur_gimbal, 1),
+                        "main_role": "navigation_forward",
+                        "obstacles": scan_res.get("obstacles", [])[:5],
+                    }
+                else:
+                    fwd_guard_obj = {
+                        "net_ahead_m": round(float(net_ahead_m), 2) if isinstance(net_ahead_m, (int, float)) else None,
+                        "visual_wall_dist_m": None,
+                        "net_detected": False,
+                        "status": "clear",
+                        "obstacle_ahead": False,
+                        "wall_reached": False,
+                        "gimbal_deg": round(cur_gimbal, 1),
+                        "main_role": "oblique_scan",
+                        "obstacles": [],
+                    }
                 with self._frame_lock:
                     self._forward_guard = fwd_guard_obj
 

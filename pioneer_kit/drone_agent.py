@@ -26,6 +26,7 @@ import argparse
 from collections import deque
 from datetime import datetime, timezone
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -39,8 +40,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 AGENT_VERSION = "v3-dualcam-softland"
 
-MAX_XY_GUARD_M = 1.05
-MAX_Z_GUARD_M = 2.20
+MAX_XY_GUARD_M = 1.15
+MAX_Z_GUARD_M = 2.45
 ZONE_MAX_OFFSET_M = 0.60
 START_MAX_OFFSET_M = 0.85
 MIN_TAKEOFF_BATTERY_V = 7.42
@@ -298,9 +299,15 @@ class DroneAgent:
         _servo_cls: Any = None,
         _servo_priority: Any = None,
         _start_threads: bool = True,
+        control_token: Optional[str] = None,
+        vision_weights: Optional[str] = None,
+        outbox_dir: Optional[Path] = None,
     ) -> None:
         self.stream_name = stream_name
         self.target_fps = fps
+        self.control_token = str(control_token).strip() if control_token else None
+        self.vision_weights = str(vision_weights).strip() if vision_weights else ""
+        self._custom_outbox_dir: Optional[Path] = Path(outbox_dir) if outbox_dir is not None else None
         self._running = True
 
         self._last_ground_alert_ts = 0.0
@@ -366,6 +373,20 @@ class DroneAgent:
         self.zones_total = 0
         self.last_error = ""
         self.last_run_id = ""
+
+        # Бортовой автономный исследователь по зрению (работает 100% без Wi-Fi!)
+        self.explore_active = False
+        self.explore_stage = "idle"
+        self.explore_detail = ""
+        self.explore_legs_done = 0
+        self.explore_max_legs = 5
+        self.explore_turns_done = 0
+        self.explore_last_scan: Dict[str, Any] = {}
+        self.explore_last_export: Optional[Dict[str, Any]] = None
+        self.explore_mapper: Any = None
+        self.explore_thread: Optional[threading.Thread] = None
+        self._onboard_yolo_model: Any = None
+        self._explore_logs: deque[str] = deque(maxlen=80)
 
         self.home: Optional[Tuple[float, float, float]] = None
         self.cage_center: Optional[Tuple[float, float, float]] = None
@@ -476,8 +497,12 @@ class DroneAgent:
                 self.drone.wait_callback = prev
 
     @property
+    def outbox_dir(self) -> Path:
+        return self._custom_outbox_dir if self._custom_outbox_dir is not None else OUTBOX
+
+    @property
     def _mission_active(self) -> bool:
-        return bool(self.mission_active or self.manual_hover_active or self._landing_active)
+        return bool(self.mission_active or self.explore_active or self.manual_hover_active or self._landing_active)
 
     @_mission_active.setter
     def _mission_active(self, val: bool) -> None:
@@ -1049,7 +1074,10 @@ class DroneAgent:
             "stream_webrtc": f"http://10.42.0.1:8889/{self.stream_name}/",
             "stream_main_mjpeg": "/stream/main.mjpeg",
             "stream_opt_mjpeg": "/stream/opt.mjpeg",
-            "mission_active": self.mission_active,
+            "mission_active": bool(self.mission_active or self.explore_active),
+            "explore_active": self.explore_active,
+            "explore_stage": self.explore_stage,
+            "onboard_vision_explore": True,
             "manual_hover_active": self.manual_hover_active,
             "manual_idle_remaining_s": idle_rem,
             "mission_stage": self.mission_stage,
@@ -1182,7 +1210,7 @@ class DroneAgent:
                 self._send_nowait(self.drone.land)
             return "Immediate LAND sent"
         self.log("КОМАНДА СТОП -> запускаю мягкую посадку!")
-        if self.mission_active or self.manual_hover_active:
+        if self.mission_active or self.explore_active or self.manual_hover_active:
             # Фоновый воркер немедленно выйдет из цикла (<=0.15 с) и вызовет _soft_land()
             return "Soft landing triggered"
         if st == "IN_SKY":
@@ -1650,7 +1678,11 @@ class DroneAgent:
         dist = math.dist(cur, (tx, ty, tz))
         if dist <= 0.06:
             return
-        travel_s = max(3, min(9, math.ceil(dist / CRUISE_SPEED_MPS)))
+        # Вертикальный набор высоты (например 0.4 -> 2.0 м) у Pioneer Mini 2 идёт ~0.16 м/с:
+        # даём достаточный запас времени, чтобы первый кадр снимался уже на заданной высоте.
+        vert_s = math.ceil(abs(tz - cur[2]) / 0.16)
+        horiz_s = math.ceil(math.hypot(tx - cur[0], ty - cur[1]) / CRUISE_SPEED_MPS)
+        travel_s = max(3, min(14, max(vert_s, horiz_s)))
         self.set_led(0.2, 0.5, 1.0)
         self.log(
             f"Полёт ПЕРЕДОМ -> [{label}] курс={self.yaw0:+.0f}°, SDK=({tx:+.2f}, {ty:+.2f}, {tz:.2f}) [{travel_s}s]"
@@ -1680,10 +1712,10 @@ class DroneAgent:
         took_off = False
         handed_off_to_hover = False
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-        run_dir = OUTBOX / run_id
+        run_dir = self.outbox_dir / run_id
         frames_meta: List[Dict[str, Any]] = []
         try:
-            OUTBOX.mkdir(parents=True, exist_ok=True)
+            self.outbox_dir.mkdir(parents=True, exist_ok=True)
             run_dir.mkdir(parents=True, exist_ok=True)
             self.last_run_id = run_id
 
@@ -1905,6 +1937,893 @@ class DroneAgent:
                     if self.mission_stage in ("landing", "soft_landing"):
                         self.mission_stage = "idle"
 
+    # ------------------------------------------------------------------ Onboard Autonomous Vision Exploration (Zero-Wi-Fi)
+    def _explore_log(self, msg: str) -> None:
+        line = f"[{time.strftime('%H:%M:%S')}] [ONBOARD-VISION] {msg}"
+        self._explore_logs.append(line)
+        self.log(f"[VISION] {msg}")
+
+    def _decode_jpeg(self, raw: Optional[bytes]) -> Any:
+        if not raw:
+            return None
+        cv2 = self._cv2
+        if cv2 is None:
+            import cv2 as _cv2
+            cv2 = _cv2
+            self._cv2 = cv2
+        import numpy as np
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        return cv2.imdecode(arr, cv2.IMREAD_COLOR) if arr.size else None
+
+    def _make_onboard_scanner(self, stop_dist_m: float, fx_px: float, cell_pitch_m: float) -> Any:
+        try:
+            root_guess = Path(__file__).resolve().parents[1]
+            if str(root_guess) not in sys.path:
+                sys.path.insert(0, str(root_guess))
+            from ground_station.vision.forward_net_scanner import ForwardNetScanner
+            return ForwardNetScanner(
+                fx_px=fx_px,
+                fy_px=fx_px,
+                cell_pitch_m=cell_pitch_m,
+                stop_dist_m=stop_dist_m,
+                turn_zone_m=stop_dist_m + 0.26,
+            )
+        except Exception:
+            pass
+
+        # Автономный встроенный фолбэк (если drone_agent.py залит одним файлом на ~/drone_agent.py)
+        class _EmbeddedNetScanner:
+            def __init__(self) -> None:
+                self.stop_dist_m = stop_dist_m
+                self.fx_px = fx_px
+                self.cell_pitch_m = cell_pitch_m
+                self._ema: Optional[float] = None
+
+            def reset_filter(self) -> None:
+                self._ema = None
+
+            def analyze(
+                self,
+                bgr: Any,
+                *,
+                altitude_m: float = 1.5,
+                gimbal_deg: float = 10.0,
+                yolo_dets: Any = (),
+                is_simulator: bool = False,
+                telemetry_net_hint_m: Optional[float] = None,
+            ) -> Dict[str, Any]:
+                if bgr is None or getattr(bgr, "size", 0) == 0:
+                    return {
+                        "ok": False, "net_detected": False, "net_confidence": 0.0,
+                        "visual_wall_dist_m": None, "wall_reached": False,
+                        "obstacle_ahead": False, "recommended_action": "ADVANCE",
+                        "sector_clearance": {"left": 0.5, "center": 0.5, "right": 0.5},
+                        "wall_profile_local_m": [], "obstacles": [],
+                    }
+                import cv2 as _cv2
+                import numpy as np
+                h, w = bgr.shape[:2]
+                gray = _cv2.cvtColor(bgr, _cv2.COLOR_BGR2GRAY)
+                roi = gray[int(h * 0.05) : int(h * 0.48), :]
+                k_v = _cv2.getStructuringElement(_cv2.MORPH_RECT, (9, 1))
+                bh = _cv2.morphologyEx(roi, _cv2.MORPH_BLACKHAT, k_v)
+                sig = bh.mean(axis=0).astype(np.float64)
+                sig -= float(np.mean(sig))
+                en = float(np.dot(sig, sig))
+                dist_m: Optional[float] = None
+                conf = 0.0
+                if en > 1e-6 and float(np.percentile(bh, 95)) >= 14.0:
+                    ac = np.correlate(sig, sig, mode="full")[len(sig) - 1 :] / en
+                    lo, hi = max(16, int(w * 0.022)), min(240, int(w * 0.30))
+                    pks = [(i, float(ac[i])) for i in range(lo + 1, min(hi, len(ac) - 1))
+                           if ac[i] > ac[i - 1] and ac[i] >= ac[i + 1] and ac[i] > 0.14]
+                    if pks:
+                        mx = max(v for _, v in pks)
+                        lag, conf = [p for p in pks if p[1] >= mx * 0.82][0]
+                        raw_d = (self.fx_px * (w / 1080.0) * self.cell_pitch_m) / float(lag)
+                        if 0.22 <= raw_d <= 4.2:
+                            self._ema = raw_d if self._ema is None else (0.55 * raw_d + 0.45 * self._ema)
+                            dist_m = round(float(self._ema), 3)
+                obs = False
+                obs_names = []
+                for d in yolo_dets:
+                    bb = d.get("bbox")
+                    if bb and len(bb) == 4:
+                        af = max(0.0, (bb[2] - bb[0]) * (bb[3] - bb[1])) / max(1.0, float(w * h))
+                        cx = 0.5 * (bb[0] + bb[2]) / max(1.0, float(w))
+                        obs_names.append(str(d.get("class") or "obj"))
+                        if af >= 0.14 and 0.22 <= cx <= 0.78:
+                            obs = True
+                reached = bool(obs or (dist_m is not None and dist_m <= self.stop_dist_m))
+                prof = [[dist_m, s] for s in (-0.35, 0.0, 0.35)] if dist_m is not None else []
+                return {
+                    "ok": True, "net_detected": dist_m is not None, "net_confidence": round(conf, 3),
+                    "visual_wall_dist_m": dist_m, "wall_reached": reached, "obstacle_ahead": obs,
+                    "status": "brake" if reached else "clear",
+                    "recommended_action": "TURN_LEFT" if reached else "ADVANCE",
+                    "sector_clearance": {"left": 0.7, "center": 0.2 if reached else 0.9, "right": 0.65},
+                    "wall_profile_local_m": prof, "obstacles": obs_names[:5],
+                }
+
+        return _EmbeddedNetScanner()
+
+    def _make_onboard_mapper(self) -> Any:
+        try:
+            root_guess = Path(__file__).resolve().parents[1]
+            if str(root_guess) not in sys.path:
+                sys.path.insert(0, str(root_guess))
+            from ground_station.mapping.cage_3d_builder import Cage3DMapper
+            return Cage3DMapper(ppm=220.0)
+        except Exception:
+            pass
+
+        # Автономный компактный 3D-маппер для standalone-деплоя на борт
+        class _EmbeddedCage3D:
+            def __init__(self) -> None:
+                self.wall_points: List[Dict[str, Any]] = []
+                self._bins: Dict[str, List[float]] = {"north": [], "south": [], "east": [], "west": []}
+                self.trajectory: List[Dict[str, Any]] = []
+                self.trash_items: List[Dict[str, Any]] = []
+                self.last_pose = (0.0, 0.0, 0.03, 0.0)
+                self._visited: set[Tuple[int, int]] = set()
+                self._walls_jpg: Dict[str, bytes] = {}
+
+            def record_pose(self, fwd_m: float, right_m: float, z_m: float, yaw_deg: float,
+                            stage: str = "", roll_deg: float = 0.0, pitch_deg: float = 0.0) -> None:
+                x, y, z = round(float(right_m), 3), round(float(fwd_m), 3), round(float(z_m), 3)
+                self.last_pose = (x, y, z, round(float(yaw_deg), 1))
+                self.trajectory.append({"x": x, "y": y, "z": z, "yaw": round(float(yaw_deg), 1),
+                                        "roll": round(float(roll_deg), 2), "pitch": round(float(pitch_deg), 2),
+                                        "stage": stage, "t": round(time.time(), 2)})
+                if z >= 0.35:
+                    for ix in range(int(math.floor((x - z * 0.7) / 0.25)), int(math.floor((x + z * 0.7) / 0.25)) + 1):
+                        for iy in range(int(math.floor((y - z * 0.45) / 0.25)), int(math.floor((y + z * 0.45) / 0.25)) + 1):
+                            self._visited.add((ix, iy))
+
+            def add_wall_observation(self, fwd_m: float, right_m: float, z_m: float, yaw_deg: float,
+                                     scan: Dict[str, Any], main_bgr: Any = None) -> None:
+                d = scan.get("visual_wall_dist_m")
+                if d is None or not math.isfinite(float(d)):
+                    return
+                rad = math.radians(float(yaw_deg))
+                ux, uy = -math.sin(rad), math.cos(rad)
+                wx, wy = round(right_m + float(d) * ux, 3), round(fwd_m + float(d) * uy, 3)
+                ang = wrap_angle_deg(yaw_deg)
+                wn = "north" if -45 <= ang <= 45 else ("east" if -135 <= ang < -45 else ("west" if 45 < ang <= 135 else "south"))
+                self.wall_points.append({"x": wx, "y": wy, "z": round(float(z_m), 3), "wall": wn, "conf": float(scan.get("net_confidence") or 0.5)})
+                self._bins[wn].append(wy if wn in ("north", "south") else wx)
+                if main_bgr is not None and wn not in self._walls_jpg:
+                    import cv2 as _cv2
+                    ok, enc = _cv2.imencode(".jpg", main_bgr, [_cv2.IMWRITE_JPEG_QUALITY, 82])
+                    if ok:
+                        self._walls_jpg[wn] = enc.tobytes()
+
+            def add_opt_frame(self, *args: Any, **kwargs: Any) -> bool:
+                return False
+
+            def add_trash_observation(self, *, cls_name: str, x_m: float, y_m: float, conf: float, **kwargs: Any) -> Dict[str, Any]:
+                for it in self.trash_items:
+                    if math.hypot(it["x_m"] - x_m, it["y_m"] - y_m) <= 0.28:
+                        it["observations"] += 1
+                        return it
+                it = {"id": len(self.trash_items) + 1, "class_name": cls_name, "x_m": round(x_m, 3),
+                      "y_m": round(y_m, 3), "confidence": round(conf, 3), "observations": 1}
+                self.trash_items.append(it)
+                return it
+
+            def find_next_unexplored_target(self, min_wall_clearance_m: float = 0.55) -> Optional[Tuple[float, float]]:
+                return None
+
+            def get_cage_estimate(self) -> Dict[str, Any]:
+                x_max = round(median(self._bins["east"]), 3) if self._bins["east"] else 1.5
+                x_min = round(median(self._bins["west"]), 3) if self._bins["west"] else -1.5
+                y_max = round(median(self._bins["north"]), 3) if self._bins["north"] else 1.5
+                y_min = round(median(self._bins["south"]), 3) if self._bins["south"] else -1.5
+                cx, cy = round(0.5 * (x_min + x_max), 3), round(0.5 * (y_min + y_max), 3)
+                dx, dy, dz, yaw = self.last_pose
+                disc = {k: len(v) >= 2 for k, v in self._bins.items()}
+                return {
+                    "cage_bounds_m": {"x_min": x_min, "x_max": x_max, "y_min": y_min, "y_max": y_max, "z_min": 0.0, "z_max": 2.8},
+                    "cage_size_m": [round(x_max - x_min, 3), round(y_max - y_min, 3), 2.8],
+                    "cage_center_m": [cx, cy], "drone_world_m": [dx, dy, dz],
+                    "drone_in_cage_m": [round(dx - cx, 3), round(dy - cy, 3), dz], "drone_yaw_deg": yaw,
+                    "walls_discovered": disc, "walls_discovered_count": sum(1 for v in disc.values() if v),
+                    "wall_points_count": len(self.wall_points), "trajectory_points": len(self.trajectory),
+                    "trash_count": len(self.trash_items), "coverage_pct": min(100.0, round(len(self._visited) * 0.8, 1)),
+                }
+
+            def get_scene3d_payload(self, run_id: str = "ONBOARD_LIVE") -> Dict[str, Any]:
+                return {"ok": True, "run_id": run_id, **self.get_cage_estimate(),
+                        "wall_points": self.wall_points[-400:], "trajectory": self.trajectory[-400:],
+                        "trash_items": self.trash_items, "wall_textures": sorted(self._walls_jpg.keys())}
+
+            def export_run(self, out_dir: Path, run_id: Optional[str] = None, extra_meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                rid = run_id or out_dir.name
+                for wn, raw in self._walls_jpg.items():
+                    (out_dir / f"wall_{wn}.jpg").write_bytes(raw)
+                sc = self.get_scene3d_payload(rid)
+                if extra_meta:
+                    sc["meta"] = extra_meta
+                (out_dir / "cage_3d.json").write_text(json.dumps(sc, ensure_ascii=False, indent=2), encoding="utf-8")
+                (out_dir / "detections.json").write_text(json.dumps({"run": rid, "items": self.trash_items}, ensure_ascii=False, indent=2), encoding="utf-8")
+                (out_dir / "run.json").write_text(json.dumps({"mode": "vision_explore_3d", "stage": "complete", "finished": True, "capture_complete": True, "frames": []}, ensure_ascii=False, indent=2), encoding="utf-8")
+                checks = {p.relative_to(out_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in sorted(out_dir.rglob("*")) if p.is_file()}
+                (out_dir / "manifest_sha256.json").write_text(json.dumps({"run_id": rid, "files": checks}, ensure_ascii=False, indent=2), encoding="utf-8")
+                return sc
+
+        return _EmbeddedCage3D()
+
+    def _run_onboard_yolo_opt(self, opt_bgr: Any, conf: float = 0.30) -> List[Dict[str, Any]]:
+        """Опциональный локальный оффлайн YOLO-инференс на борту (если заданы локальные веса)."""
+        if opt_bgr is None or not self.vision_weights:
+            return []
+        wpath = Path(self.vision_weights).expanduser()
+        if not wpath.exists():
+            return []
+        try:
+            if self._onboard_yolo_model is None:
+                from ultralytics import YOLO
+                self._onboard_yolo_model = YOLO(str(wpath), task="detect")
+            res = self._onboard_yolo_model.predict(source=opt_bgr, conf=conf, imgsz=640, verbose=False)[0]
+            out: List[Dict[str, Any]] = []
+            for b in res.boxes:
+                cid = int(b.cls[0].item())
+                out.append({
+                    "class": str(res.names.get(cid, cid)),
+                    "conf": round(float(b.conf[0].item()), 3),
+                    "bbox": [int(round(v)) for v in b.xyxy[0].tolist()],
+                })
+            return out
+        except Exception:
+            return []
+
+    def get_explore_status(self) -> Dict[str, Any]:
+        cage = self.explore_mapper.get_cage_estimate() if self.explore_mapper is not None else {}
+        return {
+            "ok": True,
+            "autonomous_onboard": True,
+            "active": self.explore_active,
+            "stage": self.explore_stage,
+            "phase_detail": self.explore_detail,
+            "legs_done": self.explore_legs_done,
+            "max_legs": self.explore_max_legs,
+            "turns_done": self.explore_turns_done,
+            "last_error": self.last_error,
+            "last_run_id": self.last_run_id,
+            "last_scan": dict(self.explore_last_scan),
+            "cage": cage,
+            "has_3d_export": self.explore_last_export is not None,
+            "export_files": (self.explore_last_export or {}).get("files", {}),
+            "logs": list(self._explore_logs)[-30:],
+        }
+
+    def get_explore_scene3d(self) -> Dict[str, Any]:
+        if self.explore_mapper is None:
+            return {"ok": True, "run_id": self.last_run_id or "ONBOARD_IDLE", "explorer_active": False, "explorer_stage": "idle"}
+        sc = self.explore_mapper.get_scene3d_payload(run_id=self.last_run_id or "ONBOARD_LIVE")
+        sc["explorer_active"] = self.explore_active
+        sc["explorer_stage"] = self.explore_stage
+        sc["autonomous_onboard"] = True
+        if self.explore_last_export and "files" in self.explore_last_export:
+            sc["files"] = self.explore_last_export["files"]
+        return sc
+
+    def start_vision_explore(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        POST /explore/start: запускает 100% автономный бортовой полёт по зрению (MAIN + OPT).
+        После запуска Wi-Fi больше не нужен: дрон сам облетает все стены, поворачивается у сеток,
+        сканирует пол и мусор, строит 3D-модель и сохраняет её в outbox с SHA-256!
+        """
+        raw = dict(config or {})
+        with self.mission_lock:
+            if self.mission_active or self.explore_active or self.manual_hover_active or self._landing_active:
+                raise RuntimeError("Полёт уже выполняется! Сначала завершите или остановите текущую миссию.")
+            nav_err = self._check_preflight_nav_ready()
+            if nav_err is not None:
+                return nav_err
+            st = enum_name(self.drone.get_fly_state())
+            if st != "ON_LAND":
+                raise RuntimeError(f"Дрон не на земле ({st})")
+            batt = self.drone.get_battery_status()
+            if not batt or batt[0] is None or not math.isfinite(batt[0]) or batt[0] < MIN_TAKEOFF_BATTERY_V:
+                raise RuntimeError(f"Низкий заряд АКБ: {batt[0] if batt else 'нет данных'} V (< {MIN_TAKEOFF_BATTERY_V} V)")
+
+            if raw.get("vision_weights"):
+                self.vision_weights = str(raw["vision_weights"]).strip()
+
+            cfg = {
+                "altitude_m": clamp(float(raw.get("altitude_m", 1.50)), 0.90, 2.15),
+                "stop_dist_m": clamp(float(raw.get("stop_dist_m", 0.82)), 0.55, 1.35),
+                "step_m": clamp(float(raw.get("step_m", 0.28)), 0.18, 0.35),
+                "max_legs": max(1, min(12, int(raw.get("max_legs", 5)))),
+                "target_coverage_pct": clamp(float(raw.get("target_coverage_pct", 88.0)), 30.0, 100.0),
+                "min_battery_v": clamp(float(raw.get("min_battery_v", 7.46)), 7.35, 7.90),
+                "turn_direction": str(raw.get("turn_direction", "auto")).lower(),
+                "return_to_center": bool(raw.get("return_to_center", True)),
+                "gimbal_deg": clamp(float(raw.get("gimbal_deg", GIMBAL_FORWARD_DEG)), -80.0, 20.0),
+                "fx_px": clamp(float(raw.get("fx_px", 1160.0)), 400.0, 2200.0),
+                "cell_pitch_m": clamp(float(raw.get("cell_pitch_m", 0.075)), 0.03, 0.20),
+                "yolo_conf": clamp(float(raw.get("yolo_conf", 0.30)), 0.10, 0.90),
+                "is_simulator": bool(raw.get("is_simulator", False)),
+                "step_pause_s": clamp(float(raw.get("step_pause_s", 0.35)), 0.05, 2.0),
+                "sweep_mode": str(raw.get("sweep_mode", "auto")).strip().lower(),
+                "grid_span_m": clamp(float(raw.get("grid_span_m", 0.78)), 0.45, 0.90),
+                "record_video": bool(raw.get("record_video", True)),
+                "hover_s": clamp(float(raw.get("hover_s", 0.90)), 0.20, 3.0),
+            }
+
+            self.emergency.clear()
+            self.stop_event.clear()
+            self._shock_event.clear()
+            self._force_immediate_land.clear()
+            self._obstacle_brake_event.clear()
+            self.last_error = ""
+            self.home = None
+            self.cage_center = None
+            self.cage_yaw0 = None
+            self.explore_active = True
+            self.explore_stage = "starting"
+            self.explore_detail = "Запуск автономного бортового контура (Zero-Wi-Fi)"
+            self.explore_legs_done = 0
+            self.explore_max_legs = cfg["max_legs"]
+            self.explore_turns_done = 0
+            self.explore_last_scan = {}
+            self.explore_last_export = None
+            self._explore_logs.clear()
+            self.explore_mapper = self._make_onboard_mapper()
+
+            self.explore_thread = threading.Thread(
+                target=self._run_vision_explore_worker,
+                args=(cfg,),
+                name="onboard-vision-explore",
+                daemon=True,
+            )
+            self.explore_thread.start()
+            return {"ok": True, "started": True, "autonomous_onboard": True, "config": cfg}
+
+    def _run_vision_explore_worker(self, cfg: Dict[str, Any]) -> None:
+        took_off = False
+        run_id = "explore_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")[:20]
+        run_dir = self.outbox_dir / run_id
+        scanner = self._make_onboard_scanner(cfg["stop_dist_m"], cfg["fx_px"], cfg["cell_pitch_m"])
+        mapper = self.explore_mapper
+        keyframes_meta: List[Dict[str, Any]] = []
+        keyframe_idx = 0
+        main_key_idx = 0
+        video_stop = threading.Event()
+        video_thread: Optional[threading.Thread] = None
+        recorded_videos: Dict[str, Any] = {}
+
+        def _start_video_recorder() -> None:
+            nonlocal video_thread
+            if not cfg.get("record_video", True) or cfg.get("is_simulator", False):
+                return
+
+            def _rec_loop() -> None:
+                try:
+                    import cv2 as _cv2
+                    import numpy as _np
+                except Exception:
+                    return
+                writers: Dict[str, Any] = {}
+                files_used: Dict[str, str] = {}
+                counts: Dict[str, int] = {"main": 0, "opt": 0}
+                fps_rec = 10.0
+
+                def _open_writer(tag: str, w: int, h: int) -> Any:
+                    for ext, fourcc_str in ((".mp4", "mp4v"), (".avi", "MJPG")):
+                        path = run_dir / f"flight_{tag}{ext}"
+                        wr = _cv2.VideoWriter(str(path), _cv2.VideoWriter_fourcc(*fourcc_str), fps_rec, (w, h))
+                        if wr is not None and wr.isOpened():
+                            files_used[tag] = path.name
+                            return wr
+                        if wr is not None:
+                            wr.release()
+                    return None
+
+                try:
+                    while not video_stop.is_set() and self._running:
+                        t0 = time.monotonic()
+                        for tag, raw_jpg in (("main", self.get_main_snapshot()), ("opt", self.get_opt_snapshot())):
+                            if not raw_jpg:
+                                continue
+                            arr = _np.frombuffer(raw_jpg, dtype=_np.uint8)
+                            img = _cv2.imdecode(arr, _cv2.IMREAD_COLOR) if arr.size else None
+                            if img is None or img.size == 0:
+                                continue
+                            h, w = img.shape[:2]
+                            if tag not in writers:
+                                writers[tag] = _open_writer(tag, w, h)
+                            wr = writers.get(tag)
+                            if wr is not None:
+                                wr.write(img)
+                                counts[tag] += 1
+                        dt_s = time.monotonic() - t0
+                        if dt_s < 1.0 / fps_rec:
+                            video_stop.wait(1.0 / fps_rec - dt_s)
+                finally:
+                    for tag, wr in writers.items():
+                        if wr is not None:
+                            try:
+                                wr.release()
+                            except Exception:
+                                pass
+                    for tag, fname in files_used.items():
+                        p = run_dir / fname
+                        if p.is_file() and p.stat().st_size > 1024:
+                            recorded_videos[tag] = {"file": fname, "frames": counts[tag], "bytes": p.stat().st_size}
+
+            video_thread = threading.Thread(target=_rec_loop, name="onboard-video-rec", daemon=True)
+            video_thread.start()
+
+        def _stop_video_recorder() -> None:
+            video_stop.set()
+            if video_thread is not None and video_thread.is_alive():
+                video_thread.join(timeout=4.0)
+
+        try:
+            self.outbox_dir.mkdir(parents=True, exist_ok=True)
+            run_dir.mkdir(parents=True, exist_ok=True)
+            self.last_run_id = run_id
+
+            # 1. Предполёт и установка подвеса MAIN прямо (+10°) для контроля сетки на взлёте
+            self.explore_stage = "preflight"
+            self.mission_stage = "explore_preflight"
+            self.set_gimbal(GIMBAL_FORWARD_DEG)
+            samples = []
+            for _ in range(4):
+                samples.append(self._check_safe(airborne=False))
+                time.sleep(0.06)
+            ground_z = median(p[2] for p in samples)
+            nav_sys = self._safe_get_nav_system()
+
+            # Запуск непрерывной бортовой видеозаписи (MAIN + OPT, работает без Wi-Fi)
+            _start_video_recorder()
+
+            # 2. Взлёт и плавный выход на заданную высоту (например 2.00 м)
+            self.explore_stage = "takeoff"
+            self.mission_stage = "explore_takeoff"
+            self.set_led(0.0, 0.85, 1.0)
+            self._explore_log(f"Взлёт на {cfg['altitude_m']:.2f} м (автономно на борту, запись видео MAIN+OPT активна)...")
+            if not self.drone.arm(timeout=5, retries=1):
+                raise RuntimeError("ARM отклонён")
+            time.sleep(0.35)
+            took_off = True
+            if not self._send_nowait(self.drone.takeoff):
+                raise RuntimeError("TAKEOFF отклонён")
+
+            tk_end = time.monotonic() + 10.0
+            while time.monotonic() < tk_end:
+                if self.stop_event.is_set() or self.emergency.is_set():
+                    raise InterruptedError("Стоп во время взлёта")
+                if enum_name(self.drone.get_fly_state()) == "IN_SKY":
+                    break
+                time.sleep(0.10)
+            else:
+                raise TimeoutError("Таймаут подтверждения IN_SKY")
+
+            time.sleep(0.5)
+            air_pos = self._check_safe(airborne=True)
+            self.home = (air_pos[0], air_pos[1], ground_z)
+            raw_yaw = self.drone.get_local_yaw_lps()
+            self.yaw0 = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else 0.0
+            self.cage_yaw0 = self.yaw0
+            self.cage_center = self.home
+
+            tz = self.home[2] + cfg["altitude_m"]
+            dz_climb = abs(air_pos[2] - tz)
+            if dz_climb > 0.12:
+                climb_s = max(2, min(14, math.ceil(dz_climb / 0.16)))
+                self._explore_log(f"Набор высоты до {cfg['altitude_m']:.2f} м ({climb_s} с)...")
+                self.drone.go_to_local_point(self.home[0], self.home[1], tz, yaw=self.yaw0, time=int(climb_s))
+                t_c = time.monotonic() + climb_s + 2.0
+                while time.monotonic() < t_c:
+                    p = self._check_safe(airborne=True)
+                    d_tof = self.drone.get_dist_sensor_data()
+                    h_now = (
+                        float(d_tof)
+                        if (d_tof is not None and math.isfinite(float(d_tof)) and 0.10 < float(d_tof) < 3.5)
+                        else (p[2] - ground_z)
+                    )
+                    if abs(h_now - cfg["altitude_m"]) <= 0.12:
+                        break
+                    time.sleep(0.10)
+
+            def _cur_pose() -> Tuple[float, float, float, float, float, float, Tuple[float, float, float]]:
+                p = self._check_safe(airborne=True)
+                dx, dy = p[0] - self.cage_center[0], p[1] - self.cage_center[1]
+                fwd_m, right_m = sdk_offset_to_nose(dx, dy, self.cage_yaw0)
+                d_tof = self.drone.get_dist_sensor_data()
+                z_m = float(d_tof) if (d_tof is not None and math.isfinite(float(d_tof)) and 0.08 < float(d_tof) < 3.5) else max(0.05, p[2] - self.cage_center[2])
+                ry = self.drone.get_local_yaw_lps()
+                cyaw = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                rel_yaw = angle_diff_deg(cyaw, self.cage_yaw0)
+                roll_d, pitch_d = 0.0, 0.0
+                if hasattr(self.drone, "get_orientation"):
+                    try:
+                        ori = finite_tuple(self.drone.get_orientation(), 3)
+                        if ori:
+                            roll_d, pitch_d = float(ori[0]), float(ori[1])
+                    except Exception:
+                        pass
+                return fwd_m, right_m, z_m, rel_yaw, roll_d, pitch_d, p
+
+            def _sense(
+                *,
+                save_keyframe: bool = False,
+                save_main_keyframe: bool = False,
+                zone_label: str = "",
+                scan_forward: bool = True,
+            ) -> Tuple[Dict[str, Any], Tuple[float, float, float, float, float, float, Tuple[float, float, float]]]:
+                nonlocal keyframe_idx, main_key_idx
+                pose = _cur_pose()
+                fwd_m, right_m, z_m, rel_yaw, roll_d, pitch_d, raw_p = pose
+                mapper.record_pose(fwd_m, right_m, z_m, rel_yaw, stage=self.explore_stage, roll_deg=roll_d, pitch_deg=pitch_d)
+
+                main_jpg = self.get_main_snapshot()
+                opt_jpg = self.get_opt_snapshot()
+                main_bgr = self._decode_jpeg(main_jpg) if scan_forward else None
+                opt_bgr = self._decode_jpeg(opt_jpg)
+
+                if scan_forward:
+                    scan = scanner.analyze(
+                        main_bgr,
+                        altitude_m=max(0.25, z_m),
+                        gimbal_deg=self.gimbal_deg,
+                        yolo_dets=(),
+                        is_simulator=cfg["is_simulator"],
+                    )
+                    self.explore_last_scan = scan
+                    mapper.add_wall_observation(fwd_m, right_m, z_m, rel_yaw, scan, main_bgr=main_bgr)
+                else:
+                    scan = dict(self.explore_last_scan or {"ok": True, "wall_reached": False})
+
+                main_fname: Optional[str] = None
+                if save_main_keyframe and main_jpg:
+                    main_key_idx += 1
+                    main_fname = f"main_key_{main_key_idx:03d}.jpg"
+                    (run_dir / main_fname).write_bytes(main_jpg)
+
+                if opt_bgr is not None:
+                    mapper.add_opt_frame(opt_bgr, fwd_m, right_m, z_m, rel_yaw, roll_deg=roll_d, pitch_deg=pitch_d)
+                    dets_opt = self._run_onboard_yolo_opt(opt_bgr, conf=cfg["yolo_conf"])
+                    if dets_opt:
+                        oh, ow = opt_bgr.shape[:2]
+                        fx_opt = (ow * 0.5) / math.tan(math.radians(42.0))
+                        rad = math.radians(rel_yaw)
+                        ux, uy = -math.sin(rad), math.cos(rad)
+                        rx, ry_v = math.cos(rad), math.sin(rad)
+                        for d in dets_opt:
+                            x1, y1, x2, y2 = d["bbox"]
+                            u, v = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                            p_r = ((u - ow * 0.5) / fx_opt) * z_m
+                            p_f = ((oh * 0.5 - v) / fx_opt) * z_m
+                            wx = right_m + p_f * ux + p_r * rx
+                            wy = fwd_m + p_f * uy + p_r * ry_v
+                            crop = opt_bgr[max(0, y1 - 10) : min(oh, y2 + 10), max(0, x1 - 10) : min(ow, x2 + 10)]
+                            mapper.add_trash_observation(cls_name=d["class"], x_m=wx, y_m=wy, conf=d["conf"], crop_bgr=crop, source="onboard_yolo")
+
+                    tilt_ok = (abs(roll_d) <= 8.0 and abs(pitch_d) <= 8.0) or save_main_keyframe
+                    if (save_keyframe or save_main_keyframe) and opt_jpg and tilt_ok:
+                        keyframe_idx += 1
+                        kname = f"opt_key_{keyframe_idx:03d}.jpg"
+                        (run_dir / kname).write_bytes(opt_jpg)
+                        keyframes_meta.append({
+                            "file": kname,
+                            "main_file": main_fname,
+                            "zone": zone_label,
+                            "gimbal_deg": round(self.gimbal_deg, 1),
+                            "fwd_m": round(fwd_m, 3),
+                            "right_m": round(right_m, 3),
+                            "z_m": round(z_m, 3),
+                            "yaw_deg": round(rel_yaw, 1),
+                            "roll_deg": round(roll_d, 2),
+                            "pitch_deg": round(pitch_d, 2),
+                            "time": time.time(),
+                        })
+
+                return scan, pose
+
+            def _turn_to_rel_yaw(target_rel_yaw: float) -> None:
+                _, _, _, cur_rel, _, _, p_now = _cur_pose()
+                d_ang = angle_diff_deg(target_rel_yaw, cur_rel)
+                target_sdk_yaw = wrap_angle_deg(self.cage_yaw0 + target_rel_yaw)
+                self.yaw0 = target_sdk_yaw
+                turn_s = max(1, min(4, math.ceil(abs(d_ang) / TURN_RATE_DEG_PER_S)))
+                self.drone.go_to_local_point(p_now[0], p_now[1], tz, yaw=self.yaw0, time=int(turn_s))
+                t_end = time.monotonic() + turn_s + 1.2
+                while time.monotonic() < t_end:
+                    self._check_safe(airborne=True)
+                    ry = self.drone.get_local_yaw_lps()
+                    cy = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                    if abs(angle_diff_deg(self.yaw0, cy)) <= 8.0:
+                        break
+                    time.sleep(0.10)
+                self.explore_turns_done += 1
+                scanner.reset_filter()
+                time.sleep(cfg["step_pause_s"])
+                _sense(save_keyframe=True)
+
+            def _battery_low() -> bool:
+                b = self.drone.get_battery_status()
+                return bool(b and b[0] is not None and math.isfinite(float(b[0])) and float(b[0]) <= cfg["min_battery_v"])
+
+            # Первичное сканирование в центре (MAIN +10° вперёд по сетке)
+            scanner.reset_filter()
+            scan0, pose0 = _sense(save_keyframe=True, zone_label="CENTER_FWD", scan_forward=True)
+            if cfg["turn_direction"] == "left":
+                turn_sign = +1.0
+            elif cfg["turn_direction"] == "right":
+                turn_sign = -1.0
+            else:
+                sc_c = scan0.get("sector_clearance") or {}
+                turn_sign = +1.0 if float(sc_c.get("left", 0.5)) >= float(sc_c.get("right", 0.5)) else -1.0
+
+            # В режиме OPT у Pioneer Mini 2 курс get_local_yaw_lps() фиксирован на 0.0°:
+            # вместо холостого кручения на месте выполняем плавный полный 9-точечный облёт всей клетки
+            # (центр + весь периметр ±grid_span_m + возврат в центр) с цветным надиром MAIN (-80°) и OPT (-90°)!
+            use_full_cage_grid = (
+                cfg["sweep_mode"] == "full_cage_grid"
+                or (cfg["sweep_mode"] == "auto" and not cfg["is_simulator"] and nav_sys == "OPT")
+            )
+
+            if use_full_cage_grid:
+                span = cfg["grid_span_m"]
+                waypoints = [
+                    ("ЦЕНТР", 0.0, 0.0),
+                    ("СЕВЕР", +span, 0.0),
+                    ("СЕВЕРО-ВОСТОК", +span, +span),
+                    ("ВОСТОК", 0.0, +span),
+                    ("ЮГО-ВОСТОК", -span, +span),
+                    ("ЮГ", -span, 0.0),
+                    ("ЮГО-ЗАПАД", -span, -span),
+                    ("ЗАПАД", 0.0, -span),
+                    ("СЕВЕРО-ЗАПАД", +span, -span),
+                ]
+                self.explore_max_legs = len(waypoints)
+                self._explore_log(
+                    f"В воздухе ({pose0[2]:.2f} м)! Режим полного плавного облёта клетки ±{span:.2f} м "
+                    f"(9 точек + центр, MAIN -80° цветной надир + OPT -90° + видео, сетка={scan0.get('visual_wall_dist_m')} м)."
+                )
+                # Переводим подвес MAIN в надир -80° для цветной 2D/3D-карты пола и YOLO по цветным кадрам
+                self.set_gimbal(-80.0)
+                time.sleep(0.75)
+
+                for wp_idx, (wp_name, wf, wr) in enumerate(waypoints, start=1):
+                    if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
+                        break
+                    self.explore_stage = "explore_forward"
+                    self.mission_stage = f"explore_wp_{wp_idx:02d}"
+                    self.explore_detail = f"Точка {wp_idx}/{len(waypoints)} [{wp_name}] ({wf:+.2f}, {wr:+.2f}) м"
+                    self.set_led(0.2, 0.65, 1.0)
+
+                    dx_s, dy_s = nose_to_sdk_offset(wf, wr, self.cage_yaw0)
+                    tx, ty = self.cage_center[0] + dx_s, self.cage_center[1] + dy_s
+                    cur_p = self._check_safe(airborne=True)
+                    leg_dist = math.hypot(tx - cur_p[0], ty - cur_p[1])
+                    if leg_dist > 0.08:
+                        t_mov = max(2, min(6, math.ceil(leg_dist / 0.36)))
+                        self._explore_log(f"Перелёт {wp_idx}/{len(waypoints)} -> [{wp_name}] ({wf:+.2f}, {wr:+.2f}) м [{t_mov} с]...")
+                        self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(t_mov))
+                        t_start = time.monotonic()
+                        t_dl = t_start + t_mov + 2.2
+                        last_mid_t = t_start
+                        while time.monotonic() < t_dl:
+                            p_m = self._check_safe(airborne=True)
+                            now_t = time.monotonic()
+                            if now_t - last_mid_t >= 0.90:
+                                _sense(save_keyframe=True, save_main_keyframe=False, zone_label=f"TRANSIT_{wp_name}", scan_forward=False)
+                                last_mid_t = now_t
+                            if now_t >= t_start + max(0.8, t_mov * 0.65) and math.hypot(p_m[0] - tx, p_m[1] - ty) <= 0.14:
+                                break
+                            time.sleep(0.10)
+
+                    # Стабилизация в точке и синхронная съёмка MAIN (-80° цвет) + OPT (-90° моно)
+                    self.set_led(0.0, 1.0, 0.35)
+                    t_hov = time.monotonic() + cfg["hover_s"]
+                    while time.monotonic() < t_hov:
+                        self._check_safe(airborne=True)
+                        time.sleep(0.10)
+                    _, p_cap = _sense(save_keyframe=True, save_main_keyframe=True, zone_label=wp_name, scan_forward=False)
+                    self.explore_legs_done = wp_idx
+                    self._explore_log(
+                        f"Снято [{wp_name}] ({wp_idx}/{len(waypoints)}): pos=({p_cap[0]:+.2f}, {p_cap[1]:+.2f}, z={p_cap[2]:.2f} м)"
+                    )
+
+                # Возврат строго в исходный центр (0, 0) при фиксированном курсе yaw0 (без кружения!)
+                if cfg["return_to_center"] and not self.stop_event.is_set() and not self.emergency.is_set():
+                    self.explore_stage = "return_center"
+                    self.explore_detail = "Плавный возврат в центр клетки (0.00, 0.00) м"
+                    self.set_led(0.3, 0.9, 0.4)
+                    cur_p = self._check_safe(airborne=True)
+                    ret_dist = math.hypot(self.home[0] - cur_p[0], self.home[1] - cur_p[1])
+                    ret_s = max(2, min(6, math.ceil(ret_dist / 0.34)))
+                    self._explore_log(f"Возврат в центр клетки ({ret_dist:.2f} м, {ret_s} с)...")
+                    self.drone.go_to_local_point(self.home[0], self.home[1], tz, yaw=self.yaw0, time=int(ret_s))
+                    t_r0 = time.monotonic()
+                    t_rdl = t_r0 + ret_s + 2.5
+                    while time.monotonic() < t_rdl:
+                        p_r = self._check_safe(airborne=True)
+                        if time.monotonic() >= t_r0 + max(0.8, ret_s * 0.65) and math.hypot(p_r[0] - self.home[0], p_r[1] - self.home[1]) <= 0.14:
+                            break
+                        time.sleep(0.10)
+                    time.sleep(0.6)
+                    _sense(save_keyframe=True, save_main_keyframe=True, zone_label="ЦЕНТР_ФИНАЛ", scan_forward=False)
+                    # Возвращаем подвес прямо (+10°) для контрольной панорамы и посадки
+                    self.set_gimbal(GIMBAL_FORWARD_DEG)
+                    time.sleep(0.55)
+                    _sense(save_keyframe=False, save_main_keyframe=False, zone_label="CENTER_END_FWD", scan_forward=True)
+            else:
+                self._explore_log(f"В воздухе! Визуально до сетки: {scan0.get('visual_wall_dist_m')} м, обход: {'+90°' if turn_sign > 0 else '-90°'}")
+
+                # 3. Автономный цикл по зрению с разворотом на сетку (симулятор / LPS с живым yaw)
+                safe_xy = MAX_XY_GUARD_M - 0.20
+                cmd_rel_yaw = 0.0
+                for leg in range(1, cfg["max_legs"] + 1):
+                    if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
+                        break
+                    self.explore_stage = "explore_forward"
+                    self.mission_stage = f"explore_leg_{leg:02d}"
+                    self.explore_detail = f"Проход {leg}/{cfg['max_legs']}: полёт прямо по MAIN до сетки"
+                    self.set_led(0.2, 0.6, 1.0)
+
+                    for _step in range(14):
+                        if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
+                            break
+                        scan, (f0, r0, _z0, rel_y, _, _, p0) = _sense(save_keyframe=(_step % 2 == 0))
+                        if scan.get("wall_reached"):
+                            self._explore_log(f"Проход {leg}: сетка по MAIN на {scan.get('visual_wall_dist_m')} м -> стоп и разворот.")
+                            break
+
+                        step_d = cfg["step_m"]
+                        vd = scan.get("visual_wall_dist_m")
+                        if isinstance(vd, (int, float)):
+                            step_d = max(0.16, min(step_d, max(0.0, float(vd) - cfg["stop_dist_m"]) * 0.78))
+
+                        eff_yaw = rel_y if abs(angle_diff_deg(rel_y, cmd_rel_yaw)) <= 35.0 else cmd_rel_yaw
+                        rad = math.radians(eff_yaw)
+                        nf = f0 + step_d * math.cos(rad)
+                        nr = r0 - step_d * math.sin(rad)
+                        if abs(nf) > safe_xy or abs(nr) > safe_xy:
+                            nf = clamp(nf, -safe_xy, safe_xy)
+                            nr = clamp(nr, -safe_xy, safe_xy)
+                            if math.hypot(nf - f0, nr - r0) < 0.08:
+                                self._explore_log(f"Проход {leg}: достигнут безопасный предел клетки -> разворот.")
+                                break
+
+                        dx_s, dy_s = nose_to_sdk_offset(nf, nr, self.cage_yaw0)
+                        tx, ty = self.cage_center[0] + dx_s, self.cage_center[1] + dy_s
+                        t_mov = max(1, min(3, math.ceil(math.hypot(tx - p0[0], ty - p0[1]) / CRUISE_SPEED_MPS)))
+                        self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(t_mov))
+
+                        t_dl = time.monotonic() + t_mov + 0.8
+                        while time.monotonic() < t_dl:
+                            p_m = self._check_safe(airborne=True)
+                            if math.hypot(p_m[0] - tx, p_m[1] - ty) <= 0.12:
+                                break
+                            time.sleep(0.10)
+                        time.sleep(cfg["step_pause_s"])
+
+                    self.explore_legs_done = leg
+                    est_now = mapper.get_cage_estimate()
+                    self._explore_log(
+                        f"Проход {leg} завершён: стен={est_now['walls_discovered_count']}/4, "
+                        f"клетка≈{est_now['cage_size_m'][0]:.2f}×{est_now['cage_size_m'][1]:.2f} м, "
+                        f"покрытие={est_now['coverage_pct']:.0f}%"
+                    )
+                    if leg >= 4 and est_now["walls_discovered_count"] >= 4 and est_now["coverage_pct"] >= cfg["target_coverage_pct"]:
+                        break
+
+                    if leg < cfg["max_legs"] and not _battery_low():
+                        self.explore_stage = "turn_at_net"
+                        self.set_led(1.0, 0.75, 0.0)
+                        cmd_rel_yaw = wrap_angle_deg(cmd_rel_yaw + turn_sign * 90.0)
+                        self._explore_log(f"Разворот на месте -> курс {cmd_rel_yaw:+.0f}° на следующую сетку...")
+                        _turn_to_rel_yaw(cmd_rel_yaw)
+                        scan_post, _ = _sense(save_keyframe=False)
+                        if scan_post.get("wall_reached"):
+                            cmd_rel_yaw = wrap_angle_deg(cmd_rel_yaw + turn_sign * 90.0)
+                            self._explore_log(f"Угол занят сеткой -> докручиваем на {cmd_rel_yaw:+.0f}°.")
+                            _turn_to_rel_yaw(cmd_rel_yaw)
+
+                # 4. Дообследование неисследованной внутренней зоны (frontier), если осталось покрытие и заряд
+                est_pre = mapper.get_cage_estimate()
+                if (
+                    est_pre["walls_discovered_count"] >= 4
+                    and est_pre["coverage_pct"] < cfg["target_coverage_pct"]
+                    and not self.stop_event.is_set()
+                    and not _battery_low()
+                ):
+                    frontier = mapper.find_next_unexplored_target(min_wall_clearance_m=0.60)
+                    if frontier is not None:
+                        self.explore_stage = "interior_sweep"
+                        ff, fr = clamp(frontier[0], -safe_xy, safe_xy), clamp(frontier[1], -safe_xy, safe_xy)
+                        self._explore_log(f"Дообследование внутренней зоны ({ff:+.2f}, {fr:+.2f}) м...")
+                        dx_f, dy_f = nose_to_sdk_offset(ff, fr, self.cage_yaw0)
+                        self._turn_and_fly_to(self.cage_center[0] + dx_f, self.cage_center[1] + dy_f, tz, label="Интерьер", stage_name="explore_interior", nose_first=True)
+                        time.sleep(cfg["step_pause_s"])
+                        _sense(save_keyframe=True)
+
+                # 5. Возврат в вычисленный по зрению ЦЕНТР клетки и мягкая посадка
+                if cfg["return_to_center"] and not self.stop_event.is_set() and not self.emergency.is_set():
+                    est_c = mapper.get_cage_estimate()
+                    cx_r, cy_f = est_c["cage_center_m"]
+                    rf_c, rr_c = clamp(cy_f, -safe_xy, safe_xy), clamp(cx_r, -safe_xy, safe_xy)
+                    dx_c, dy_c = nose_to_sdk_offset(rf_c, rr_c, self.cage_yaw0)
+                    self.explore_stage = "return_center"
+                    self._explore_log(f"Возврат в оценённый центр клетки ({rr_c:+.2f}, {rf_c:+.2f}) м...")
+                    self._turn_and_fly_to(
+                        self.cage_center[0] + dx_c,
+                        self.cage_center[1] + dy_c,
+                        self.cage_center[2] + min(cfg["altitude_m"], 1.15),
+                        label="Центр клетки",
+                        stage_name="explore_return",
+                        nose_first=True,
+                    )
+                    _sense(save_keyframe=True)
+
+            self.explore_stage = "soft_landing"
+            self._soft_land(reason="Завершение бортового облёта клетки")
+            _stop_video_recorder()
+
+            # 6. Экспорт 3D-модели + keyframes + видео + SHA-256 прямо на бортовую eMMC (outbox)
+            self.explore_stage = "exporting_3d"
+            (run_dir / "frames_telemetry.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": run_id,
+                        "sweep_mode": "full_cage_grid" if use_full_cage_grid else "vision_turn",
+                        "altitude_m": cfg["altitude_m"],
+                        "videos": recorded_videos,
+                        "keyframes": keyframes_meta,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            export_res = mapper.export_run(
+                run_dir,
+                run_id=run_id,
+                extra_meta={
+                    "autonomous_onboard": True,
+                    "sweep_mode": "full_cage_grid" if use_full_cage_grid else "vision_turn",
+                    "keyframes": len(keyframes_meta),
+                    "main_keyframes": main_key_idx,
+                    "videos": recorded_videos,
+                },
+            )
+            self.explore_last_export = export_res
+            self.explore_stage = "complete"
+            self.mission_stage = "complete"
+            self._explore_log(
+                f"Бортовой экспорт завершён: {run_id} (OPT={len(keyframes_meta)}, MAIN={main_key_idx}, видео={list(recorded_videos.keys())})"
+            )
+
+        except InterruptedError as exc:
+            self.last_error = str(exc)
+            self.explore_stage = "stopped"
+            self._explore_log(f"Останов: {exc}")
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            self.explore_stage = "error"
+            self._explore_log(f"Ошибка бортового исследования: {self.last_error}")
+        finally:
+            _stop_video_recorder()
+            try:
+                st = enum_name(self.drone.get_fly_state())
+                if took_off and st == "IN_SKY":
+                    self._soft_land(reason=self.explore_stage or "Завершение исследования")
+                elif st == "ARMED":
+                    self.drone.disarm()
+            finally:
+                self.explore_active = False
+                self.set_led(0.0, 1.0, 0.0)
+                if self.mission_stage.startswith("explore_") or self.mission_stage in ("landing", "soft_landing"):
+                    self.mission_stage = "idle"
+
     def close(self) -> None:
         self._running = False
         with self._main_frame_cond:
@@ -2013,29 +2932,46 @@ def make_handler(agent: DroneAgent):
                 self._serve_mjpeg("main")
             elif path == "/stream/opt.mjpeg":
                 self._serve_mjpeg("opt")
+            elif path == "/explore/status":
+                self._send_json(agent.get_explore_status())
+            elif path == "/explore/scene3d":
+                self._send_json(agent.get_explore_scene3d())
             elif path == "/runs":
                 runs = []
-                if OUTBOX.is_dir():
-                    for d in sorted(OUTBOX.iterdir(), reverse=True):
+                outbox_root = agent.outbox_dir
+                if outbox_root.is_dir():
+                    allowed_ext = (".jpg", ".json", ".csv", ".obj", ".mtl", ".ply", ".mp4", ".avi")
+                    for d in sorted(outbox_root.iterdir(), reverse=True):
                         if d.is_dir() and (d / "run.json").is_file():
-                            runs.append({
-                                "run": d.name,
-                                "files": sorted(p.name for p in d.iterdir()
-                                                if p.is_file() and p.suffix in (".jpg", ".json", ".csv")),
-                            })
+                            files = sorted(
+                                p.relative_to(d).as_posix()
+                                for p in d.rglob("*")
+                                if p.is_file() and p.suffix.lower() in allowed_ext
+                            )
+                            runs.append({"run": d.name, "files": files})
                 self._send_json({"ok": True, "runs": runs[:30]})
             elif path.startswith("/runs/"):
-                parts = path[len("/runs/"):].split("/")
-                if len(parts) != 2 or any(not p or p.startswith(".") or "\\" in p for p in parts):
+                rel = path[len("/runs/"):].lstrip("/")
+                parts = rel.split("/")
+                if len(parts) < 2 or len(parts) > 3 or any(not p or p.startswith(".") or "\\" in p for p in parts):
                     self.send_error(400)
                     return
-                target = (OUTBOX / parts[0] / parts[1]).resolve()
-                if OUTBOX.resolve() not in target.parents or not target.is_file():
+                outbox_root = agent.outbox_dir.resolve()
+                target = (outbox_root / rel).resolve()
+                if outbox_root not in target.parents or not target.is_file():
                     self.send_error(404)
                     return
                 raw = target.read_bytes()
-                ctype = "image/jpeg" if target.suffix == ".jpg" else (
-                    "application/json" if target.suffix == ".json" else "text/csv")
+                ext = target.suffix.lower()
+                ctype = (
+                    "image/jpeg" if ext == ".jpg" else
+                    "application/json" if ext == ".json" else
+                    "text/csv" if ext == ".csv" else
+                    "video/mp4" if ext == ".mp4" else
+                    "video/x-msvideo" if ext == ".avi" else
+                    "text/plain; charset=utf-8" if ext in (".obj", ".mtl", ".ply") else
+                    "application/octet-stream"
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self._send_cors()
@@ -2047,6 +2983,12 @@ def make_handler(agent: DroneAgent):
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
+            if agent.control_token:
+                received = self.headers.get("Authorization", "")
+                expected = f"Bearer {agent.control_token}"
+                if not hmac.compare_digest(received, expected):
+                    self._send_json({"ok": False, "error": "Control token required"}, status=401)
+                    return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw_body = self.rfile.read(length) if length > 0 else b"{}"
@@ -2073,9 +3015,12 @@ def make_handler(agent: DroneAgent):
                         nose_first=bool(body.get("nose_first", True)),
                     )
                     self._send_json(res if "ok" in res else {"ok": True, **res})
-                elif path in ("/mission/stop", "/land"):
+                elif path in ("/mission/stop", "/land", "/explore/stop"):
                     msg = agent.stop_and_land()
                     self._send_json({"ok": True, "message": msg})
+                elif path == "/explore/start":
+                    res = agent.start_vision_explore(body)
+                    self._send_json(res if "ok" in res else {"ok": True, **res})
                 elif path == "/flight/obstacle_brake":
                     res = agent.trigger_obstacle_brake(
                         str(body.get("reason") or "Препятствие/сетка по камере MAIN")
@@ -2124,10 +3069,23 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--stream", default="MAIN")
     parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--vision-weights", default="", help="Локальный путь к модели YOLO на борту (без интернета)")
+    parser.add_argument("--control-token-file", type=Path, default=None, help="Файл с Bearer-токеном для POST-команд")
     args = parser.parse_args()
 
+    ctrl_token = None
+    if args.control_token_file:
+        ctrl_token = args.control_token_file.read_text(encoding="utf-8").strip()
+        if len(ctrl_token) < 32:
+            parser.error("Control token file must contain at least 32 characters")
+
     Path("/tmp/drone_agent.pid").write_text(str(os.getpid()), encoding="utf-8")
-    agent = DroneAgent(stream_name=args.stream, fps=args.fps)
+    agent = DroneAgent(
+        stream_name=args.stream,
+        fps=args.fps,
+        control_token=ctrl_token,
+        vision_weights=args.vision_weights,
+    )
     srv = ReusableHTTPServer((args.host, args.port), make_handler(agent))
     print(
         f"[drone_agent] Ready ({AGENT_VERSION}) on http://{args.host}:{args.port} (HTTP /snapshot/main.jpg & /snapshot/opt.jpg)",

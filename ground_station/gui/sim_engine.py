@@ -171,13 +171,21 @@ class PioneerSimulator:
             if self.fly_state != "IN_SKY":
                 return {"ok": False, "error": "Сначала выполните взлёт (Дрон на земле)"}
             self._brake_ev.clear()
-            nf = max(-0.75, min(0.75, self._target_pos[0] + max(-0.35, min(0.35, float(fwd_m)))))
-            nr = max(-0.75, min(0.75, self._target_pos[1] + max(-0.35, min(0.35, float(right_m)))))
+            sf = max(-0.35, min(0.35, float(fwd_m)))
+            sr = max(-0.35, min(0.35, float(right_m)))
+            yaw_rad = math.radians(float(self.yaw_deg))
+            # Переход из осей корпуса дрона (нос/правый борт) в координаты клетки с учётом текущего курса yaw_deg
+            uf, ur = math.cos(yaw_rad), -math.sin(yaw_rad)
+            rf, rr = math.sin(yaw_rad), math.cos(yaw_rad)
+            df = sf * uf + sr * rf
+            dr = sf * ur + sr * rr
+            nf = max(-0.75, min(0.75, self._target_pos[0] + df))
+            nr = max(-0.75, min(0.75, self._target_pos[1] + dr))
             nz = max(0.60, min(2.00, self._target_pos[2] + max(-0.30, min(0.30, float(up_m)))))
-            ny = self._target_pos[3] + max(-25.0, min(25.0, float(yaw_deg)))
+            ny = ((self._target_pos[3] + max(-25.0, min(25.0, float(yaw_deg))) + 180.0) % 360.0) - 180.0
             self._target_pos = [nf, nr, nz, ny]
-        self.log(f"Шаг по носу -> fwd={nf:+.2f}, right={nr:+.2f}, z={nz:.2f} м")
-        return {"ok": True, "target": [nf, nr, nz]}
+        self.log(f"Шаг по носу -> fwd={nf:+.2f}, right={nr:+.2f}, z={nz:.2f} м, yaw={ny:+.0f}°")
+        return {"ok": True, "target": [nf, nr, nz], "yaw_deg": round(ny, 1)}
 
     def obstacle_brake(self, reason: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
@@ -484,21 +492,28 @@ class PioneerSimulator:
         tex = self._ensure_floor_texture()
         st = self.get_status()
         fwd, right, z = st["nose_position"]
+        yaw_rad = math.radians(float(st.get("yaw_deg") or 0.0))
+        uf, ur = math.cos(yaw_rad), -math.sin(yaw_rad)
+        rf, rr = math.sin(yaw_rad), math.cos(yaw_rad)
         eff_z = max(0.32, z)
         # Поле зрения нижней камеры OV9281 ~84° по горизонтали
         span_w_m = 2.0 * eff_z * math.tan(math.radians(42.0))
         span_h_m = span_w_m * (800.0 / 1280.0)
         ppm = 400.0
-        cx = 600.0 + right * ppm
-        cy = 600.0 - fwd * ppm
-        half_w = span_w_m * ppm / 2.0
-        half_h = span_h_m * ppm / 2.0
+        hw_m = span_w_m * 0.5
+        hh_m = span_h_m * 0.5
 
+        def _body_px(df: float, dr: float) -> List[float]:
+            wf = fwd + df * uf + dr * rf
+            wr = right + df * ur + dr * rr
+            return [600.0 + wr * ppm, 600.0 - wf * ppm]
+
+        # Верх кадра OPT = вперёд по носу (+hh_m), правый край = правый борт (+hw_m)
         src = np.float32([
-            [cx - half_w, cy - half_h],
-            [cx + half_w, cy - half_h],
-            [cx + half_w, cy + half_h],
-            [cx - half_w, cy + half_h],
+            _body_px(+hh_m, -hw_m),
+            _body_px(+hh_m, +hw_m),
+            _body_px(-hh_m, +hw_m),
+            _body_px(-hh_m, -hw_m),
         ])
         dst = np.float32([[0, 0], [640, 0], [640, 400], [0, 400]])
         M = cv2.getPerspectiveTransform(src, dst)

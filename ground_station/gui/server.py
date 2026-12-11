@@ -29,7 +29,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Sequence
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -650,6 +650,14 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self.wfile.write(raw)
                 return
 
+            if path in ("/3d", "/3d/"):
+                v3d_file = WEB_DIR / "viewer3d.html"
+                if v3d_file.is_file():
+                    self._serve_file(v3d_file, "text/html; charset=utf-8")
+                    return
+                self.send_error(404)
+                return
+
             if path.startswith(("/css/", "/js/", "/fonts/", "/vendor/", "/textures/", "/assets/")):
                 target = (WEB_DIR / path.lstrip("/")).resolve()
                 if WEB_DIR.resolve() in target.parents and target.is_file():
@@ -728,7 +736,52 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                     "drone": drone_st,
                     "vision": vision_st,
                     "preflight": preflight_summary,
+                    "explorer": bridge.explorer.get_status(),
                 })
+                return
+
+            if path == "/api/explore/status":
+                self._send_json(bridge.explorer.get_status())
+                return
+
+            if path == "/api/explore/scene3d":
+                qs = parse_qs(urlparse(self.path).query)
+                req_run = (qs.get("run") or [""])[0].strip()
+                if req_run:
+                    rdir = (received_root / req_run).resolve()
+                    s3d = rdir / "cage_3d.json"
+                    if rdir.parent == received_root and s3d.is_file():
+                        self._send_json(json.loads(s3d.read_text(encoding="utf-8")))
+                        return
+                    self._send_json({"ok": False, "error": f"3D-сцена для {req_run} не найдена"}, 404)
+                    return
+                self._send_json(bridge.explorer.get_scene3d())
+                return
+
+            if path == "/api/explore/floor.jpg":
+                qs = parse_qs(urlparse(self.path).query)
+                req_run = (qs.get("run") or [""])[0].strip()
+                if req_run:
+                    rdir = (received_root / req_run).resolve()
+                    fp = rdir / "floor_mosaic.jpg"
+                    if rdir.parent == received_root and fp.is_file():
+                        self._serve_file(fp, "image/jpeg")
+                        return
+                import cv2 as _cv2
+
+                fimg = bridge.explorer.mapper.render_floor_mosaic()
+                ok_f, buf_f = _cv2.imencode(".jpg", fimg, [_cv2.IMWRITE_JPEG_QUALITY, 86])
+                if not ok_f:
+                    self.send_error(503)
+                    return
+                raw_f = buf_f.tobytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self._send_cors()
+                self.send_header("Content-Length", str(len(raw_f)))
+                self.end_headers()
+                self.wfile.write(raw_f)
                 return
 
             if path in ("/stream/main", "/stream/video"):
@@ -835,6 +888,26 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
                 elif path == "/api/drone/mission/stop":
                     self._send_json(bridge.command_drone("/mission/stop", body))
+
+                elif path == "/api/explore/start":
+                    res = bridge.explorer.start(
+                        altitude_m=float(body.get("altitude_m", 1.50)),
+                        stop_dist_m=float(body.get("stop_dist_m", 0.82)),
+                        step_m=float(body.get("step_m", 0.28)),
+                        max_legs=int(body.get("max_legs", 5)),
+                        target_coverage_pct=float(body.get("target_coverage_pct", 88.0)),
+                        min_battery_v=float(body.get("min_battery_v", 7.46)),
+                        turn_direction=str(body.get("turn_direction", "auto")),
+                        return_to_center=bool(body.get("return_to_center", True)),
+                        gimbal_deg=float(body.get("gimbal_deg", 10.0)),
+                        prefer_onboard=bool(body.get("prefer_onboard", True)),
+                        vision_weights=str(body.get("vision_weights", "")),
+                        yolo_conf=float(body.get("yolo_conf", 0.30)),
+                    )
+                    self._send_json(res, 200 if res.get("ok", True) else 400)
+
+                elif path == "/api/explore/stop":
+                    self._send_json(bridge.explorer.stop())
 
                 elif path == "/api/sim/toggle":
                     self._send_json(bridge.toggle_simulator(bool(body.get("enabled", True))))

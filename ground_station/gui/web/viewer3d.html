@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Цундере · 3D-модель клетки и автономное исследование по зрению</title>
+<link rel="stylesheet" href="/fonts/fonts.css">
+<style>
+  :root {
+    --bg: #ECEAE4;
+    --panel: rgba(250, 249, 246, 0.92);
+    --ink: #1C1B18;
+    --ink-2: #56534B;
+    --ink-3: #858076;
+    --line: rgba(28, 27, 24, 0.12);
+    --accent: #C9501D;
+    --ok: #2E7D52;
+    --cyan: #2C6E86;
+    --sans: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--sans); }
+  #canvas3d { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  #canvas3d:active { cursor: grabbing; }
+
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: 54px;
+    padding: 0 22px; display: flex; align-items: center; gap: 18px;
+    background: linear-gradient(to bottom, rgba(236, 234, 228, 0.94), rgba(236, 234, 228, 0));
+    z-index: 10; pointer-events: none;
+  }
+  .topbar > * { pointer-events: auto; }
+  .brand { font-size: 13px; font-weight: 700; letter-spacing: .02em; display: flex; align-items: center; gap: 10px; }
+  .brand a { color: var(--ink-2); text-decoration: none; font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+  .brand a:hover { color: var(--ink); border-color: var(--ink); }
+  .spacer { flex: 1; }
+  .btn {
+    background: transparent; border: 0; border-bottom: 1px solid rgba(28,27,24,.24);
+    color: var(--ink); font: 600 11.5px/1 var(--sans); letter-spacing: .04em;
+    padding: 7px 2px; cursor: pointer; transition: color .15s, border-color .15s;
+  }
+  .btn:hover { color: var(--accent); border-color: var(--accent); }
+  .btn-accent { color: var(--accent); border-color: var(--accent); }
+  .btn-ok { color: var(--ok); border-color: var(--ok); }
+  .btn:disabled { opacity: .4; cursor: default; }
+
+  .panel {
+    position: fixed; top: 64px; right: 20px; width: 320px; max-height: calc(100vh - 86px);
+    overflow-y: auto; background: var(--panel); border-radius: 6px;
+    box-shadow: 0 2px 6px rgba(28,27,24,.07), 0 22px 54px -20px rgba(28,27,24,.28);
+    padding: 16px 18px; z-index: 10; display: flex; flex-direction: column; gap: 14px;
+  }
+  .sec-title { font: 600 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
+  .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+  .kv .k { font: 500 9.5px/1.2 var(--mono); color: var(--ink-3); text-transform: uppercase; }
+  .kv .v { font: 600 12.5px/1.35 var(--mono); color: var(--ink); margin-top: 2px; }
+  .walls-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .w-pill {
+    font: 600 10px/1 var(--mono); text-align: center; padding: 6px 4px;
+    border-bottom: 2px solid var(--line); color: var(--ink-3);
+  }
+  .w-pill.is-ok { color: var(--ok); border-color: var(--ok); }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+  .run-select {
+    width: 100%; font: 500 11.5px/1.3 var(--mono); color: var(--ink);
+    background: rgba(28,27,24,.04); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px;
+  }
+  .trash-list { display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto; }
+  .trash-item {
+    display: flex; align-items: center; gap: 10px; padding: 6px 8px;
+    border-radius: 4px; background: rgba(28,27,24,.03); font-size: 12px; cursor: pointer;
+  }
+  .trash-item:hover { background: rgba(201,80,29,.08); }
+  .trash-item img { width: 34px; height: 34px; object-fit: cover; border-radius: 3px; background: #222; }
+  .trash-meta { display: flex; flex-direction: column; gap: 2px; }
+  .trash-meta b { font-size: 12px; font-weight: 600; }
+  .trash-meta span { font: 500 10px/1.2 var(--mono); color: var(--ink-2); }
+  .log-box {
+    font: 400 10px/1.45 var(--mono); color: var(--ink-2); max-height: 110px; overflow-y: auto;
+    border-top: 1px solid var(--line); padding-top: 8px; white-space: pre-wrap;
+  }
+  .legend {
+    position: fixed; bottom: 18px; left: 22px; z-index: 10;
+    display: flex; gap: 16px; font: 500 11px/1 var(--mono); color: var(--ink-2);
+  }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+  .toggles { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-2); }
+  .toggles label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  @media (max-width: 780px) {
+    .panel { left: 12px; right: 12px; width: auto; top: auto; bottom: 12px; max-height: 46vh; }
+    .legend { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas3d"></canvas>
+
+<header class="topbar">
+  <div class="brand">
+    <a href="/">← Станция</a>
+    <span>3D-реконструкция клетки · Поиск по зрению</span>
+  </div>
+  <div class="spacer"></div>
+  <button id="btnSim" class="btn">Симулятор</button>
+  <button id="btnStart" class="btn btn-ok">Старт автооблёта по зрению</button>
+  <button id="btnStop" class="btn btn-accent">Стоп / Посадка</button>
+</header>
+
+<aside class="panel">
+  <div>
+    <div class="sec-title">Источник 3D-сцены</div>
+    <select id="runSelect" class="run-select">
+      <option value="">Живое исследование (Live)</option>
+    </select>
+  </div>
+
+  <div>
+    <div class="sec-title">Положение относительно клетки</div>
+    <div class="kv-grid">
+      <div class="kv"><div class="k">Статус</div><div class="v" id="stStage">idle</div></div>
+      <div class="kv"><div class="k">Габариты клетки</div><div class="v" id="stSize">—</div></div>
+      <div class="kv"><div class="k">Дрон в клетке</div><div class="v" id="stPose">—</div></div>
+      <div class="kv"><div class="k">Сетка MAIN</div><div class="v" id="stNet">—</div></div>
+      <div class="kv"><div class="k">Покрытие пола</div><div class="v" id="stCov">0%</div></div>
+      <div class="kv"><div class="k">Мусор (OPT+YOLO)</div><div class="v" id="stTrash">0</div></div>
+      <div class="kv"><div class="k">Контур / Связь</div><div class="v" id="stLink">standby</div></div>
+      <div class="kv"><div class="k">Целостность</div><div class="v" id="stSha">—</div></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-title">Обнаруженные стены клетки</div>
+    <div class="walls-row">
+      <div class="w-pill" id="wNorth">С (+Y)</div>
+      <div class="w-pill" id="wEast">В (+X)</div>
+      <div class="w-pill" id="wSouth">Ю (−Y)</div>
+      <div class="w-pill" id="wWest">З (−X)</div>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-title">Слои 3D-модели</div>
+    <div class="toggles">
+      <label><input type="checkbox" id="chkWalls" checked> Стены</label>
+      <label><input type="checkbox" id="chkPoints" checked> Точки сетки</label>
+      <label><input type="checkbox" id="chkTraj" checked> Траектория</label>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-title">Экспорт 3D-модели и карты</div>
+    <div class="row-actions" id="exportLinks">
+      <span style="font-size:11.5px;color:var(--ink-3);">Доступно после завершения облёта</span>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-title">Найденный мусор</div>
+    <div class="trash-list" id="trashList"></div>
+  </div>
+
+  <div class="log-box" id="logBox">Ожидание запуска исследования по камерам MAIN + OPT...</div>
+</aside>
+
+<div class="legend">
+  <span><i class="dot" style="background:#2E7D52"></i>Траектория</span>
+  <span><i class="dot" style="background:#2C6E86"></i>Точки сетки (MAIN)</span>
+  <span><i class="dot" style="background:#C9501D"></i>Мусор (OPT + YOLO)</span>
+</div>
+
+<script type="module">
+import * as THREE from '/vendor/three.module.min.js';
+
+const canvas = document.getElementById('canvas3d');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0xECEAE4, 1);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.05, 60);
+
+// Студийное освещение без кислотных акцентов
+scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+const dirLight = new THREE.DirectionalLight(0xfffaf0, 0.75);
+dirLight.position.set(4, 7, 5);
+scene.add(dirLight);
+
+// Орбитальное управление камерой мышью / касанием
+const orbit = { az: 0.72, el: 0.56, dist: 5.4, target: new THREE.Vector3(0, 0.75, 0) };
+let dragging = false, px = 0, py = 0;
+canvas.addEventListener('pointerdown', (e) => { dragging = true; px = e.clientX; py = e.clientY; });
+window.addEventListener('pointerup', () => { dragging = false; });
+window.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  orbit.az -= (e.clientX - px) * 0.007;
+  orbit.el = Math.max(0.08, Math.min(1.48, orbit.el + (e.clientY - py) * 0.007));
+  px = e.clientX; py = e.clientY;
+});
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  orbit.dist = Math.max(1.8, Math.min(14, orbit.dist * (1 + e.deltaY * 0.001)));
+}, { passive: false });
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Группы 3D-сцены
+const rootGroup = new THREE.Group();
+scene.add(rootGroup);
+const floorGroup = new THREE.Group();
+const wallsGroup = new THREE.Group();
+const pointsGroup = new THREE.Group();
+const trajGroup = new THREE.Group();
+const trashGroup = new THREE.Group();
+const droneGroup = new THREE.Group();
+rootGroup.add(floorGroup, wallsGroup, pointsGroup, trajGroup, trashGroup, droneGroup);
+
+// Опорная сетка пола
+const gridHelper = new THREE.GridHelper(6, 12, 0xb8b3a8, 0xd8d4ca);
+gridHelper.position.y = -0.004;
+scene.add(gridHelper);
+
+// 3D-маркер дрона (корпус + направление носа MAIN)
+const droneBody = new THREE.Mesh(
+  new THREE.BoxGeometry(0.18, 0.06, 0.18),
+  new THREE.MeshStandardMaterial({ color: 0x1C1B18, roughness: 0.4 })
+);
+const noseCone = new THREE.Mesh(
+  new THREE.ConeGeometry(0.055, 0.16, 12),
+  new THREE.MeshStandardMaterial({ color: 0xC9501D, roughness: 0.35 })
+);
+noseCone.rotation.x = -Math.PI / 2;
+noseCone.position.set(0, 0, -0.15);
+droneGroup.add(droneBody, noseCone);
+
+const texLoader = new THREE.TextureLoader();
+let currentRun = new URLSearchParams(location.search).get('run') || '';
+let lastFloorTick = 0;
+let floorMat = null;
+
+function clearGroup(g) {
+  while (g.children.length) {
+    const ch = g.children.pop();
+    if (ch.geometry) ch.geometry.dispose();
+    if (ch.material) {
+      if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
+      else ch.material.dispose();
+    }
+  }
+}
+
+function rebuildScene(data) {
+  const b = data.cage_bounds_m || { x_min: -1.5, x_max: 1.5, y_min: -1.5, y_max: 1.5, z_max: 2.8 };
+  const w = Math.max(0.5, b.x_max - b.x_min);
+  const l = Math.max(0.5, b.y_max - b.y_min);
+  const h = Math.max(1.5, b.z_max || 2.8);
+  const cx = 0.5 * (b.x_min + b.x_max);
+  const cy = 0.5 * (b.y_min + b.y_max); // room Y -> Three.js -Z
+
+  orbit.target.set(cx, h * 0.28, -cy);
+
+  // 1. Пол с живым ортофотопланом
+  clearGroup(floorGroup);
+  const floorGeo = new THREE.PlaneGeometry(w, l);
+  floorGeo.rotateX(-Math.PI / 2);
+  const floorUrl = currentRun
+    ? `/files/${encodeURIComponent(currentRun)}/floor_mosaic.jpg`
+    : `/api/explore/floor.jpg?t=${Date.now()}`;
+  const now = performance.now();
+  if (!floorMat || now - lastFloorTick > 2200 || currentRun) {
+    lastFloorTick = now;
+    const tex = texLoader.load(floorUrl);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    floorMat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+  }
+  const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+  floorMesh.position.set(cx, 0.002, -cy);
+  floorGroup.add(floorMesh);
+
+  // 2. Каркас и полупрозрачные стенки клетки (с реальными фото стен, если сохранены)
+  clearGroup(wallsGroup);
+  const boxGeo = new THREE.BoxGeometry(w, h, l);
+  const edges = new THREE.EdgesGeometry(boxGeo);
+  const frame = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x2C6E86, transparent: true, opacity: 0.72 }));
+  frame.position.set(cx, h * 0.5, -cy);
+  wallsGroup.add(frame);
+
+  const wallDefs = [
+    { key: 'north', w: w, pos: [cx, h * 0.5, -b.y_max], rotY: 0 },
+    { key: 'south', w: w, pos: [cx, h * 0.5, -b.y_min], rotY: Math.PI },
+    { key: 'east',  w: l, pos: [b.x_max, h * 0.5, -cy], rotY: -Math.PI / 2 },
+    { key: 'west',  w: l, pos: [b.x_min, h * 0.5, -cy], rotY: Math.PI / 2 },
+  ];
+  const savedWalls = new Set(data.wall_textures || []);
+  for (const wd of wallDefs) {
+    const wg = new THREE.PlaneGeometry(wd.w, h);
+    let wm;
+    if (currentRun && savedWalls.has(wd.key)) {
+      const wt = texLoader.load(`/files/${encodeURIComponent(currentRun)}/wall_${wd.key}.jpg`);
+      wt.colorSpace = THREE.SRGBColorSpace;
+      wm = new THREE.MeshBasicMaterial({ map: wt, transparent: true, opacity: 0.34, side: THREE.DoubleSide, depthWrite: false });
+    } else {
+      wm = new THREE.MeshBasicMaterial({ color: 0x2C6E86, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false });
+    }
+    const mesh = new THREE.Mesh(wg, wm);
+    mesh.position.set(...wd.pos);
+    mesh.rotation.y = wd.rotY;
+    wallsGroup.add(mesh);
+  }
+  wallsGroup.visible = document.getElementById('chkWalls').checked;
+
+  // 3. Облако визуальных попаданий по сетке от передней камеры MAIN
+  clearGroup(pointsGroup);
+  const wpts = data.wall_points || [];
+  if (wpts.length) {
+    const arr = new Float32Array(wpts.length * 3);
+    wpts.forEach((p, i) => {
+      arr[i * 3] = p.x;
+      arr[i * 3 + 1] = p.z;
+      arr[i * 3 + 2] = -p.y;
+    });
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    const pm = new THREE.PointsMaterial({ color: 0x2C6E86, size: 0.055 });
+    pointsGroup.add(new THREE.Points(pg, pm));
+  }
+  pointsGroup.visible = document.getElementById('chkPoints').checked;
+
+  // 4. 3D-траектория полёта дрона
+  clearGroup(trajGroup);
+  const traj = data.trajectory || [];
+  if (traj.length >= 2) {
+    const pts = traj.map((t) => new THREE.Vector3(t.x, t.z, -t.y));
+    const tg = new THREE.BufferGeometry().setFromPoints(pts);
+    const tm = new THREE.LineBasicMaterial({ color: 0x2E7D52, linewidth: 2 });
+    trajGroup.add(new THREE.Line(tg, tm));
+  }
+  trajGroup.visible = document.getElementById('chkTraj').checked;
+
+  // 5. 3D-маркеры мусора
+  clearGroup(trashGroup);
+  const trash = data.trash_items || [];
+  for (const it of trash) {
+    const cyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.065, 0.065, 0.12, 16),
+      new THREE.MeshStandardMaterial({ color: 0xC9501D, roughness: 0.35 })
+    );
+    cyl.position.set(it.x_m, 0.06, -it.y_m);
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.09, 0.125, 24),
+      new THREE.MeshBasicMaterial({ color: 0xC9501D, side: THREE.DoubleSide })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(it.x_m, 0.01, -it.y_m);
+    trashGroup.add(cyl, ring);
+  }
+
+  // 6. Положение дрона в 3D
+  const dp = data.drone_world_m || [0, 0, 0.05];
+  droneGroup.position.set(dp[0], Math.max(0.04, dp[2]), -dp[1]);
+  droneGroup.rotation.y = ((data.drone_yaw_deg || 0) * Math.PI) / 180;
+}
+
+function updateUI(sceneData, statusData) {
+  const est = sceneData || {};
+  const st = statusData || {};
+  document.getElementById('stStage').textContent = st.stage || est.explorer_stage || (currentRun ? 'archive' : 'idle');
+  const sz = est.cage_size_m || [0, 0, 0];
+  document.getElementById('stSize').textContent = `${sz[0].toFixed(2)}×${sz[1].toFixed(2)}×${sz[2].toFixed(1)} м`;
+  const dic = est.drone_in_cage_m || [0, 0, 0];
+  document.getElementById('stPose').textContent = `${dic[0] >= 0 ? '+' : ''}${dic[0].toFixed(2)}, ${dic[1] >= 0 ? '+' : ''}${dic[1].toFixed(2)}, ${dic[2].toFixed(2)} м`;
+  const scan = st.last_scan || {};
+  document.getElementById('stNet').textContent = scan.visual_wall_dist_m != null
+    ? `${scan.visual_wall_dist_m.toFixed(2)} м (${scan.recommended_action || 'OK'})`
+    : '—';
+  document.getElementById('stCov').textContent = `${(est.coverage_pct || 0).toFixed(0)}%`;
+  const trash = est.trash_items || [];
+  const filteredOut = est.outside_cage_filtered_count || 0;
+  document.getElementById('stTrash').textContent = filteredOut ? `${trash.length} (отсеяно ${filteredOut})` : String(trash.length);
+
+  const linkMap = {
+    online: 'Онлайн',
+    link_lost_onboard_flying: 'ОБРЫВ Wi-Fi · борт сам!',
+    reconnected_syncing: 'Докачка с борта…',
+    synced_verified: 'Синхронизировано',
+    standby: 'Ожидание',
+  };
+  const modeLbl = st.execution_mode === 'onboard' ? 'Борт' : (st.execution_mode === 'ground_sim' ? 'Сим' : 'Станция');
+  document.getElementById('stLink').textContent = `${modeLbl} · ${linkMap[st.link_state] || st.link_state || 'OK'}`;
+  document.getElementById('stSha').textContent = st.sha256_verified ? 'SHA-256 ✓' : (st.link_drops_survived ? `Обрывов пережито: ${st.link_drops_survived}` : '—');
+
+  const wd = est.walls_discovered || {};
+  document.getElementById('wNorth').classList.toggle('is-ok', !!wd.north);
+  document.getElementById('wEast').classList.toggle('is-ok', !!wd.east);
+  document.getElementById('wSouth').classList.toggle('is-ok', !!wd.south);
+  document.getElementById('wWest').classList.toggle('is-ok', !!wd.west);
+
+  // Ссылки на скачивание 3D-модели
+  const rid = currentRun || st.last_run_id || (est.run_id && est.run_id !== 'EXPLORE_LIVE' ? est.run_id : '');
+  const expEl = document.getElementById('exportLinks');
+  if (rid) {
+    const base = `/files/${encodeURIComponent(rid)}`;
+    expEl.innerHTML = `
+      <a class="btn btn-accent" href="${base}/cage_3d.obj" download>Скачать .OBJ</a>
+      <a class="btn" href="${base}/cage_3d.mtl" download>.MTL</a>
+      <a class="btn" href="${base}/cage_3d.ply" download>Облако .PLY</a>
+      <a class="btn" href="${base}/detections.json" download>GeoJSON</a>
+      <a class="btn" href="${base}/room_map.jpg" target="_blank">2D-план</a>
+    `;
+  }
+
+  // Список найденного мусора
+  const tEl = document.getElementById('trashList');
+  if (!trash.length) {
+    tEl.innerHTML = '<div style="font-size:11.5px;color:var(--ink-3);">Пока нет зафиксированных находок</div>';
+  } else {
+    tEl.innerHTML = trash.map((it) => {
+      const imgTag = rid && it.crop_icon
+        ? `<img src="/files/${encodeURIComponent(rid)}/${it.crop_icon}" alt="">`
+        : '';
+      return `<div class="trash-item" data-x="${it.x_m}" data-y="${it.y_m}">
+        ${imgTag}
+        <div class="trash-meta">
+          <b>#${it.id} ${it.class_name}</b>
+          <span>X ${it.x_m >= 0 ? '+' : ''}${it.x_m.toFixed(2)} · Y ${it.y_m >= 0 ? '+' : ''}${it.y_m.toFixed(2)} м · ${Math.round((it.confidence || 0) * 100)}%</span>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  if (st.logs && st.logs.length) {
+    const lb = document.getElementById('logBox');
+    lb.textContent = st.logs.slice(-10).join('\n');
+    lb.scrollTop = lb.scrollHeight;
+  }
+}
+
+async function refreshRunsList() {
+  try {
+    const r = await fetch('/api/runs');
+    const j = await r.json();
+    const sel = document.getElementById('runSelect');
+    const opts = ['<option value="">Живое исследование (Live)</option>'];
+    for (const run of (j.runs || [])) {
+      if ((run.files || []).includes('cage_3d.json') || String(run.run).startsWith('explore_')) {
+        const s = run.run === currentRun ? 'selected' : '';
+        opts.push(`<option value="${run.run}" ${s}>${run.run}</option>`);
+      }
+    }
+    sel.innerHTML = opts.join('');
+  } catch {}
+}
+
+async function poll() {
+  try {
+    const q = currentRun ? `?run=${encodeURIComponent(currentRun)}` : '';
+    const [s3r, str] = await Promise.all([
+      fetch(`/api/explore/scene3d${q}`).then((r) => r.json()),
+      fetch('/api/explore/status').then((r) => r.json()),
+    ]);
+    if (s3r && s3r.ok !== false) {
+      rebuildScene(s3r);
+      updateUI(s3r, str);
+    }
+  } catch {}
+}
+
+document.getElementById('runSelect').addEventListener('change', (e) => {
+  currentRun = e.target.value || '';
+  floorMat = null;
+  poll();
+});
+document.getElementById('chkWalls').addEventListener('change', (e) => { wallsGroup.visible = e.target.checked; });
+document.getElementById('chkPoints').addEventListener('change', (e) => { pointsGroup.visible = e.target.checked; });
+document.getElementById('chkTraj').addEventListener('change', (e) => { trajGroup.visible = e.target.checked; });
+
+document.getElementById('btnSim').addEventListener('click', async () => {
+  await fetch('/api/sim/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+  poll();
+});
+document.getElementById('btnStart').addEventListener('click', async () => {
+  currentRun = '';
+  document.getElementById('runSelect').value = '';
+  floorMat = null;
+  await fetch('/api/explore/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ altitude_m: 1.50, stop_dist_m: 0.82, max_legs: 5 }),
+  });
+  poll();
+});
+document.getElementById('btnStop').addEventListener('click', async () => {
+  await fetch('/api/explore/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  poll();
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  camera.position.set(
+    orbit.target.x + Math.sin(orbit.az) * Math.cos(orbit.el) * orbit.dist,
+    orbit.target.y + Math.sin(orbit.el) * orbit.dist,
+    orbit.target.z + Math.cos(orbit.az) * Math.cos(orbit.el) * orbit.dist
+  );
+  camera.lookAt(orbit.target);
+  renderer.render(scene, camera);
+}
+
+refreshRunsList();
+poll();
+setInterval(poll, 1100);
+setInterval(refreshRunsList, 6000);
+animate();
+</script>
+</body>
+</html>
