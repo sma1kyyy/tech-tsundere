@@ -429,7 +429,7 @@ function connectStreamEntry(entry, now = Date.now()) {
   entry.lastConnectTs = now;
   entry.failed = false;
   entry.imgEl.dataset.streamKind = entry.kind;
-  entry.imgEl.src = `${entry.baseUrl}?t=${now}`;
+  entry.imgEl.src = `${entry.baseUrl}?t=${now}${location.protocol === 'https:' ? '&compact=1' : ''}`;
 }
 
 function evaluateStreamsOnStoreUpdate(st) {

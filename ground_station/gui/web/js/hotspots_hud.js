@@ -1549,7 +1549,7 @@ function buildDefaultNodeHoverCard(hotspotId, bodyEl, initialStoreState) {
     const connectPreviewStream = (force = false) => {
       if (disposed || !streamImg) return;
       if (activeStreamSrc && !force) return;
-      activeStreamSrc = `${streamEndpoint}?t=${Date.now()}`;
+      activeStreamSrc = `${streamEndpoint}?t=${Date.now()}${location.protocol === 'https:' ? '&compact=1' : ''}`;
       streamImg.onload = () => {
         if (!disposed && viewportEl && streamImg.naturalWidth > 0) {
           viewportEl.classList.add('is-live');

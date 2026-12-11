@@ -1,4 +1,4 @@
-import { store, Api } from './api.js';
+import { store, Api } from './api.js?v=web-final-4';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2

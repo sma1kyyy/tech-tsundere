@@ -1,7 +1,7 @@
 import { sceneController } from './scene.js?v=web-final-3';
-import { store, Api } from './api.js';
-import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
-import { PANEL_ORDER, getWindowSpec } from './panels.js';
+import { store, Api } from './api.js?v=web-final-4';
+import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js?v=web-final-4';
+import { PANEL_ORDER, getWindowSpec } from './panels.js?v=web-final-4';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR

@@ -615,6 +615,13 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def _serve_mjpeg(self, stream: str) -> None:
             bridge.ensure_vision_running()
+            compact = parse_qs(urlparse(self.path).query).get("compact") == ["1"]
+            if compact:
+                try:
+                    import cv2
+                    import numpy as np
+                except ImportError:
+                    compact = False
             self.send_response(200)
             self.send_header("Age", "0")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -630,6 +637,16 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                     t0 = time.monotonic()
                     jpg, seq, is_live = bridge.wait_mjpeg_frame(stream, seq, timeout=0.35)
                     if jpg:
+                        if compact:
+                            frame = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+                            if frame is not None:
+                                height, width = frame.shape[:2]
+                                scale = min(1.0, 640 / max(width, 1))
+                                if scale < 1:
+                                    frame = cv2.resize(frame, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+                                ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 58])
+                                if ok:
+                                    jpg = encoded.tobytes()
                         header = (
                             b"--frame\r\n"
                             b"Content-Type: image/jpeg\r\n"
@@ -641,8 +658,9 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                         self.wfile.flush()
                     if is_live:
                         elapsed = time.monotonic() - t0
-                        if elapsed < 0.045:
-                            time.sleep(0.045 - elapsed)
+                        min_interval = 0.25 if compact else 0.045
+                        if elapsed < min_interval:
+                            time.sleep(min_interval - elapsed)
                     else:
                         time.sleep(0.45)
             except (BrokenPipeError, ConnectionResetError, OSError):
