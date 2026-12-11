@@ -1,0 +1,139 @@
+/* Quiet operator palette. Task state stays readable without display colours. */
+:root {
+  --bg: #d5d2cb;
+  --paper: #d9d6cf;
+  --paper-2: #dedbd4;
+  --paper-3: #d2cec5;
+  --card: #e5e2db;
+  --card-solid: #e5e2db;
+  --card-active: #dedbd4;
+  --ink: #302e2a;
+  --ink-2: #615e57;
+  --ink-3: #78746c;
+  --line: rgba(48, 46, 42, .10);
+  --line-2: rgba(48, 46, 42, .17);
+  --accent: #70695f;
+  --accent-bg: rgba(112, 105, 95, .10);
+  --cyan: #70695f;
+  --emerald: #667568;
+  --amber: #827362;
+  --crimson: #81534e;
+  --dur-fast: 260ms;
+}
+
+html, body { background: var(--bg) !important; }
+.top-bar { color: var(--ink) !important; }
+.tb-model,
+.tb-btn,
+.tb-v,
+.qd-lbl {
+  font-family: var(--sans) !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+.tb-model { color: var(--ink) !important; font-size: 13px !important; }
+#tbMode,
+#tbMode.tone-cyan,
+#tbMode.tone-ok,
+#tbMode.tone-warn { color: var(--ink-2) !important; font-weight: 500 !important; }
+.tb-k { display: none !important; }
+.tb-pulse,
+.tb-pulse.is-cyan,
+.tb-pulse.is-warn,
+.tb-dot { background: #777269 !important; box-shadow: none !important; }
+.tb-pulse { width: 5px !important; height: 5px !important; }
+.tb-btn { color: var(--ink-2) !important; font-size: 12px !important; font-weight: 500 !important; }
+.tb-btn.tb-btn-danger { color: #714b47 !important; }
+#btnToggleSimQuick { display: none !important; }
+.qd-lbl { color: #4e4a43 !important; font-size: 13px !important; font-weight: 550 !important; }
+.qd-item.is-active::after { background: var(--ink-2) !important; }
+.qd-item:hover .qd-lbl,
+.qd-item.is-active .qd-lbl { color: var(--ink) !important; }
+.hud-badge-head,
+.hud-badge-short { color: var(--ink) !important; font-weight: 500 !important; }
+.hud-badge-pip,
+.hud-node-badge.is-hovered .hud-badge-pip { background: var(--ink-2) !important; }
+#leader-svg { opacity: .42 !important; }
+body.has-task-window #leader-svg { opacity: 0 !important; }
+
+#hud-windows .hud-win {
+  background: #e5e2db !important;
+  border-color: rgba(48, 46, 42, .10) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 16px 42px rgba(38, 36, 32, .10) !important;
+  animation: quiet-open 440ms cubic-bezier(.22,.62,.26,1) both !important;
+}
+@keyframes quiet-open {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+#hud-windows .hud-win-head { border-color: var(--line) !important; }
+#hud-windows .hud-win-title { color: var(--ink) !important; font-size: 19px !important; font-weight: 550 !important; }
+#hud-windows .hud-win-body { color: var(--ink) !important; }
+#hud-windows .hp-section { border-color: var(--line) !important; }
+#hud-windows .hp-section.is-empty-registry { display: none !important; }
+#hud-windows [data-panel="motors_front"] .hp-flight-cta-grid [data-act="manual-takeoff"] { order: -1; }
+#hud-windows [data-panel="motors_front"] .hp-flight-cta-grid [data-act="obstacle-brake"] { display: none !important; }
+#hud-windows .hp-sec-tag { color: var(--ink) !important; font-weight: 550 !important; }
+#hud-windows .hp-subnote,
+#hud-windows .hp-field > span,
+#hud-windows .hp-kv .k,
+#hud-windows .hp-metric-cell .k { color: var(--ink-2) !important; }
+#hud-windows .hp-btn,
+#hud-windows .hp-chip,
+#hud-windows .hp-seg {
+  background: #dcd8d0 !important;
+  border: 0 !important;
+  border-radius: 5px !important;
+  color: var(--ink) !important;
+  font-weight: 500 !important;
+  transition: background-color 260ms ease !important;
+}
+#hud-windows .hp-btn:hover,
+#hud-windows .hp-chip:hover,
+#hud-windows .hp-seg:hover { background: #dad6ce !important; }
+#hud-windows .hp-btn-accent,
+#hud-windows .hp-chip.is-active,
+#hud-windows .hp-seg.is-active { background: #cbc6bd !important; color: var(--ink) !important; }
+#hud-windows .hp-btn-danger { color: #714b47 !important; background: #ded3cf !important; }
+#hud-windows .hp-btn-danger:hover { background: #d8c7c3 !important; }
+#hud-windows .hp-input,
+#hud-windows .hp-select { background: #ece9e3 !important; border-color: #c9c4bb !important; color: var(--ink) !important; }
+#hud-windows .hp-range { accent-color: var(--ink-2) !important; }
+#hud-windows .hp-viewport,
+#hud-windows .hp-orthomap-stage { background: #dad7d0 !important; }
+#hud-windows .hp-blocker-line,
+#hud-windows .hp-blocker-line.tone-ok,
+#hud-windows .hp-blocker-line.tone-warn { color: var(--ink-2) !important; font: 500 12px/1.4 var(--sans) !important; }
+#hud-windows .hp-checks-strip { display: none !important; }
+#hud-windows [data-bind="ortho-status"],
+#hud-windows [data-bind="mission-progress"],
+#hud-windows [data-bind="registry-sub"] { display: none !important; }
+#hud-windows .hp-empty { color: var(--ink-2) !important; background: transparent !important; border: 0 !important; font: 12px/1.4 var(--sans) !important; }
+#hud-windows .task-more { border-color: var(--line) !important; }
+#hud-windows .task-more > summary { color: var(--ink-2) !important; font-weight: 500 !important; }
+
+#architecture-showcase { background: var(--bg) !important; min-height: 100vh; }
+#architecture-showcase .arch-container {
+  max-width: 650px !important;
+  margin: 0 auto !important;
+  padding: clamp(100px, 16vh, 160px) 24px 100px !important;
+  background: transparent !important;
+  border: 0 !important;
+}
+.about-label { margin: 0 0 22px; color: var(--ink-2); font: 500 13px var(--sans); }
+#architecture-showcase h1 { max-width: 620px; margin: 0 0 28px; color: var(--ink); font: 500 clamp(29px, 4vw, 43px)/1.18 var(--sans); letter-spacing: -.035em; }
+#architecture-showcase p:not(.about-label) { max-width: 540px; margin: 0 0 42px; color: var(--ink-2); font: 16px/1.65 var(--sans); }
+.about-back { color: var(--ink); text-decoration: underline; text-underline-offset: 5px; font: 500 13px var(--sans); }
+
+@media (max-width: 700px) {
+  body.has-task-window .top-bar,
+  body.has-task-window .quick-dock { background: #e5e2db !important; }
+  #hud-windows .hud-win { border-radius: 10px 10px 0 0 !important; }
+  .tb-model { font-size: 12px !important; }
+  .qd-lbl { font-size: 11px !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #hud-windows .hud-win { animation: none !important; }
+  .tb-btn, .qd-item, #hud-windows .hp-btn { transition: none !important; }
+}

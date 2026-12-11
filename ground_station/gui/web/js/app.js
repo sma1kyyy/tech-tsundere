@@ -1,7 +1,7 @@
 import { sceneController } from './scene.js';
 import { store, Api } from './api.js';
 import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
-import { PANEL_ORDER, getWindowSpec, renderHoverCard } from './panels.js';
+import { PANEL_ORDER, getWindowSpec } from './panels.js';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — MAIN MISSION CONTROL ORCHESTRATOR
@@ -18,11 +18,10 @@ let leaderOverlay = null;
 let windowManager = null;
 let lastToastIds = new Set();
 let manualExplode = 0;
-let scrollExplode = 0;
 let lastNudgeTs = 0;
 
 function applyCombinedExplode() {
-  const effective = Math.max(manualExplode, scrollExplode);
+  const effective = manualExplode;
   sceneController.setScrollExplode(effective);
   const rng = $('#rngStageExplode');
   const lbl = $('#lblStageExplode');
@@ -36,6 +35,7 @@ function applyCombinedExplode() {
 
 function openOrFocusNode(hotspotId) {
   if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
+  if (!windowManager.isOpen(hotspotId)) windowManager.closeAll();
   sceneController.focusHotspot(hotspotId);
 
   if (windowManager.isOpen(hotspotId)) {
@@ -64,6 +64,7 @@ function toggleNodeFromDock(hotspotId) {
 
 function syncQuickDockActive() {
   const openIds = new Set(windowManager ? windowManager.getOpenIds() : []);
+  document.body.classList.toggle('has-task-window', openIds.size > 0);
   const focused = sceneController.focusedHotspot;
   for (const btn of $$('.qd-item[data-hotspot]')) {
     const id = btn.getAttribute('data-hotspot');
@@ -83,19 +84,19 @@ function updateTopTelemetryBar(st) {
   const modeEl = $('#tbMode');
   if (modeEl) {
     if (isSim) {
-      modeEl.textContent = '3D SIMULATOR';
+      modeEl.textContent = 'Демо';
       modeEl.className = 'tb-v tone-cyan';
       if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
     } else if (isRelay && hasTele) {
-      modeEl.textContent = 'CLOUD RELAY';
+      modeEl.textContent = 'Удалённо';
       modeEl.className = 'tb-v tone-cyan';
       if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
     } else if (hasTele) {
-      modeEl.textContent = `DIRECT ${st.host || '10.42.0.1'}`;
+      modeEl.textContent = 'Подключён';
       modeEl.className = 'tb-v tone-ok';
       if (pulseEl) pulseEl.className = 'tb-pulse';
     } else {
-      modeEl.textContent = isRelay ? 'RELAY STANDBY' : 'STANDBY';
+      modeEl.textContent = isRelay ? 'Ожидание' : 'Нет связи';
       modeEl.className = 'tb-v tone-warn';
       if (pulseEl) pulseEl.className = 'tb-pulse is-warn';
     }
@@ -180,8 +181,6 @@ function bindScrollChoreography() {
     const vh = Math.max(1, window.innerHeight);
     const y = window.scrollY || window.pageYOffset || 0;
     // Start exploding smoothly as Editorial Showcase enters viewport
-    scrollExplode = Math.max(0, Math.min(1, (y - vh * 0.12) / (vh * 1.35)));
-    applyCombinedExplode();
     document.body.classList.toggle('is-scrolled-deep', y > vh * 0.32);
     if (leaderOverlay) {
       leaderOverlay.setVisible(sceneController.landed && y <= vh * 0.32);
@@ -192,6 +191,15 @@ function bindScrollChoreography() {
 }
 
 function bindGlobalControls() {
+  const aboutBtn = $('#btnAbout');
+  aboutBtn?.addEventListener('click', () => {
+    const open = document.body.classList.toggle('is-about-open');
+    aboutBtn.setAttribute('aria-expanded', String(open));
+    aboutBtn.textContent = open ? 'К дрону' : 'О проекте';
+    if (open) $('#architecture-showcase')?.scrollIntoView({ behavior: 'smooth' });
+    else window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
   // Quick-Switch Dock buttons
   for (const btn of $$('.qd-item[data-hotspot]')) {
     const id = btn.getAttribute('data-hotspot');
@@ -268,6 +276,11 @@ function bindGlobalControls() {
   if (backBtn) {
     backBtn.addEventListener('click', (e) => {
       e.preventDefault();
+      document.body.classList.remove('is-about-open');
+      if (aboutBtn) {
+        aboutBtn.setAttribute('aria-expanded', 'false');
+        aboutBtn.textContent = 'О проекте';
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
   }
@@ -389,10 +402,6 @@ function bootstrap() {
   leaderOverlay = new LeaderOverlay(svgEl, badgesEl, {
     onHoverNode: (id) => sceneController.setHoveredHotspot(id),
     onSelectNode: (id) => openOrFocusNode(id),
-    renderHoverCard: (id, bodyEl, st) => renderHoverCard(id, bodyEl, st, {
-      sceneController,
-      onOpenFull: (nid) => openOrFocusNode(nid),
-    }),
   });
   leaderOverlay.setVisible(false);
 

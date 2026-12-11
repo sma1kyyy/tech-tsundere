@@ -428,34 +428,23 @@ class PioneerSimulator:
         S = 1200  # 1200 px = 3.0 m => 400 px/m
         ppm = 400.0
         rng = np.random.default_rng(42)
-        tex = rng.integers(36, 48, size=(S, S, 3), dtype=np.uint8)
-        tex[:, :, 0] += 10  # холодный графитовый оттенок покрытия площадки
+        tex = rng.integers(188, 195, size=(S, S, 3), dtype=np.uint8)
+        tex[:, :, 2] += 4  # тёплая нейтральная поверхность, без тактической разметки
 
         def m2px(fwd: float, right: float) -> Tuple[int, int]:
             x = int(round(S / 2 + right * ppm))
             y = int(round(S / 2 - fwd * ppm))
             return x, y
 
-        # Сетка 0.5 м
-        for g in np.arange(-1.5, 1.51, 0.25):
+        # Ненавязчивые швы пола помогают оценить движение камеры.
+        for g in np.arange(-1.5, 1.51, 0.5):
             x0, y0 = m2px(g, -1.5)
             x1, y1 = m2px(g, 1.5)
-            col = (72, 64, 56) if abs(g % 0.5) < 1e-6 else (54, 48, 42)
+            col = (172, 173, 174)
             cv2.line(tex, (x0, y0), (x1, y1), col, 1)
             xa, ya = m2px(-1.5, g)
             xb, yb = m2px(1.5, g)
             cv2.line(tex, (xa, ya), (xb, yb), col, 1)
-
-        # Геофенсинг +-0.85 м и безопасный квадрат зон +-0.50 м
-        cv2.rectangle(tex, m2px(0.85, -0.85), m2px(-0.85, 0.85), (65, 70, 175), 2)
-        cv2.rectangle(tex, m2px(0.60, -0.60), m2px(-0.60, 0.60), (140, 110, 50), 2)
-
-        # Стартовая площадка H в центре
-        cx, cy = m2px(0.0, 0.0)
-        cv2.circle(tex, (cx, cy), 56, (75, 145, 220), 2, cv2.LINE_AA)
-        cv2.putText(tex, "H", (cx - 15, cy + 15), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (95, 175, 245), 3, cv2.LINE_AA)
-        cv2.arrowedLine(tex, (cx, cy - 25), (cx, cy - 95), (90, 220, 140), 3, tipLength=0.25)
-        cv2.putText(tex, "NOSE +FWD", (cx - 52, cy - 108), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (110, 230, 155), 1, cv2.LINE_AA)
 
         # Объекты мусора на полу
         for obj in SIM_TRASH_OBJECTS:
@@ -463,15 +452,13 @@ class PioneerSimulator:
             w_px = int(obj["size"][0] * ppm / 2)
             h_px = int(obj["size"][1] * ppm / 2)
             # Тень
-            cv2.ellipse(tex, (ox + 6, oy + 6), (w_px + 4, h_px + 4), 20, 0, 360, (22, 22, 24), -1, cv2.LINE_AA)
+            cv2.ellipse(tex, (ox + 6, oy + 6), (w_px + 4, h_px + 4), 20, 0, 360, (145, 145, 148), -1, cv2.LINE_AA)
             if obj["class"] == "cup":
                 cv2.circle(tex, (ox, oy), w_px, obj["color"], -1, cv2.LINE_AA)
                 cv2.circle(tex, (ox, oy), max(4, w_px - 6), (195, 200, 210), 2, cv2.LINE_AA)
             else:
                 cv2.rectangle(tex, (ox - w_px, oy - h_px), (ox + w_px, oy + h_px), obj["color"], -1)
                 cv2.rectangle(tex, (ox - w_px, oy - h_px), (ox + w_px, oy + h_px), (245, 245, 250), 2)
-            cv2.putText(tex, obj["class"].upper(), (ox - w_px, oy - h_px - 6),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 230, 255), 1, cv2.LINE_AA)
 
         self._floor_tex = tex
         return tex
@@ -502,7 +489,7 @@ class PioneerSimulator:
         ])
         dst = np.float32([[0, 0], [640, 0], [640, 400], [0, 400]])
         M = cv2.getPerspectiveTransform(src, dst)
-        warped = cv2.warpPerspective(tex, M, (640, 400), borderValue=(25, 25, 28))
+        warped = cv2.warpPerspective(tex, M, (640, 400), borderValue=(190, 191, 194))
         # Имитация монохромного global-shutter сенсора OV9281
         gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
         opt_bgr = cv2.merge([gray, gray, (gray * 0.94).astype(np.uint8)])
@@ -554,15 +541,13 @@ class PioneerSimulator:
         # Верхняя часть (потолок/сетка клетки 3x3x3 м строго по текущему курсу yaw_deg!)
         top_end = max(0, min(H, horizon_y + 18))
         if top_end > 0:
-            img[:top_end] = (34, 24, 18)
+            img[:top_end] = (211, 212, 214)
             grid_step = max(12, min(70, int(28.0 / max(0.25, dist_to_wall))))
-            net_col = (70, 95, 125) if dist_to_wall > 0.92 else ((55, 175, 245) if dist_to_wall > 0.68 else (70, 85, 235))
+            net_col = (193, 194, 195)
             phase = int((yaw_deg * 3.0) % grid_step)
             for k in range(-H + phase, W + H, grid_step):
                 cv2.line(img, (k, 0), (k + top_end, top_end), net_col, 1, cv2.LINE_AA)
                 cv2.line(img, (k, top_end), (k + top_end, 0), net_col, 1, cv2.LINE_AA)
-            cv2.putText(img, f"NET AHEAD: {dist_to_wall:.2f}m | YAW {yaw_deg:+.0f} deg", (16, max(24, min(top_end - 12, 46))),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.53, (140, 210, 255), 1, cv2.LINE_AA)
 
         # Проекция пола клетки в нижнюю часть кадра с учётом поворота курса (uf, ur)
         dets = []
@@ -596,7 +581,7 @@ class PioneerSimulator:
             ])
             dst = np.float32([[0, floor_y0], [W, floor_y0], [W, H], [0, H]])
             M = cv2.getPerspectiveTransform(src, dst)
-            warped_floor = cv2.warpPerspective(tex, M, (W, H), borderValue=(26, 24, 24))
+            warped_floor = cv2.warpPerspective(tex, M, (W, H), borderValue=(190, 191, 194))
             img[floor_y0:] = warped_floor[floor_y0:]
 
             for obj in SIM_TRASH_OBJECTS:
