@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import inspect
 import io
 import json
@@ -590,9 +591,17 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def _serve_file(self, target: Path, content_type: str) -> None:
             raw = target.read_bytes()
+            compressible = target.suffix.lower() in {".html", ".js", ".mjs", ".css", ".svg", ".json"}
+            use_gzip = compressible and len(raw) > 1024 and "gzip" in self.headers.get("Accept-Encoding", "").lower()
+            if use_gzip:
+                raw = gzip.compress(raw, compresslevel=6)
             self.send_response(200)
             self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "public, max-age=300" if target.suffix.lower() != ".html" else "no-cache")
+            if compressible:
+                self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
             self._send_cors()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
