@@ -195,11 +195,7 @@ function bindScrollChoreography() {
 function bindGlobalControls() {
   const aboutBtn = $('#btnAbout');
   aboutBtn?.addEventListener('click', () => {
-    const open = document.body.classList.toggle('is-about-open');
-    aboutBtn.setAttribute('aria-expanded', String(open));
-    aboutBtn.textContent = open ? 'К дрону' : 'О проекте';
-    if (open) $('#architecture-showcase')?.scrollIntoView({ behavior: 'smooth' });
-    else window.scrollTo({ top: 0, behavior: 'smooth' });
+    $('#architecture-showcase')?.scrollIntoView({ behavior: 'smooth' });
   });
 
   // Quick-Switch Dock buttons

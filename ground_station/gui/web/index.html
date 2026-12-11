@@ -40,7 +40,7 @@
       </div>
 
       <div class="tb-actions">
-        <button type="button" id="btnAbout" class="tb-btn" aria-expanded="false" aria-controls="architecture-showcase">О проекте</button>
+        <button type="button" id="btnAbout" class="tb-btn" aria-controls="architecture-showcase">О проекте</button>
         <button type="button" id="btnToggleSimQuick" class="tb-btn" title="Режим демо">
           <span class="tb-dot" id="tbSimDot"></span>
           <span>Демо</span>
@@ -117,16 +117,30 @@
   <!-- СТЕК ТАКТИЧЕСКИХ УВЕДОМЛЕНИЙ -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
+  <div class="stage-spacer" aria-hidden="true"></div>
+
   <!-- ПРОДУКТОВАЯ И ИНЖЕНЕРНАЯ БАЗА АРХИТЕКТУРЫ (Scroll-Driven 3D Exploded View) -->
   <main id="architecture-showcase" class="arch-showcase">
     <div class="arch-container">
       <p class="about-label">О проекте</p>
-      <h1>Дрон помогает найти мусор и отметить его на карте.</h1>
-      <p>Подключите дрон, летайте вручную или запустите маршрут. Камеры передают изображение, а найденные объекты появляются на карте. Результат можно скачать в GeoJSON или CSV.</p>
+      <h1>Поиск мусора с воздуха</h1>
+      <p class="about-lede">Камеры показывают участок, модель распознаёт предметы, станция собирает карту находок. Доступны ручное управление и автоматический поиск.</p>
+      <div class="about-grid">
+        <section><span>01 / Съёмка</span><h2>Две камеры</h2><p>Передняя помогает выбирать направление. Нижняя снимает землю для распознавания и карты.</p></section>
+        <section><span>02 / Обработка</span><h2>Офлайн YOLO</h2><p>Модель различает пластик, металл, бумагу и прочее. Демо показывает обработку сохранённых кадров и видео команды.</p></section>
+        <section><span>03 / Результат</span><h2>Карта находок</h2><p>Снимки и обнаружения можно изучить на карте и выгрузить в GeoJSON или CSV.</p></section>
+      </div>
+      <p class="about-note">Сейчас дрон недоступен. Полёт и камеры в демонстрации воспроизводятся по сохранённым материалам; управление реальным бортом здесь не проверяется.</p>
+      <div class="about-links">
+        <a class="about-link" href="https://t.me/sma1kyyy" target="_blank" rel="noopener noreferrer"><span id="telegramQr" aria-label="QR-код Telegram"></span><span>Связаться<small>Telegram ↗</small></span></a>
+        <a class="about-link" href="https://github.com/sma1kyyy/tech-tsundere" target="_blank" rel="noopener noreferrer"><span id="githubQr" aria-label="QR-код репозитория"></span><span>Код проекта<small>GitHub ↗</small></span></a>
+        <a class="about-link" href="#stage" id="siteQrLink"><span id="siteQr" aria-hidden="true"></span><span>Этот сайт<small id="siteQrLabel">Открыть на другом устройстве</small></span></a>
+      </div>
       <a href="#stage" id="btnBackToStage" class="about-back">Вернуться к дрону</a>
     </div>
   </main>
 
   <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/qr_links.js"></script>
 </body>
 </html>

@@ -2156,8 +2156,7 @@ body.is-landed .quick-dock { opacity: 1 !important; }
 }
 
 /* Operator workspace: one quiet surface for the selected task. */
-.arch-showcase { display: none !important; }
-body.is-about-open .arch-showcase { display: block !important; }
+.arch-showcase { display: block !important; pointer-events: auto !important; }
 #hud-windows .hud-win {
   left: auto !important;
   right: clamp(18px, 3vw, 46px) !important;

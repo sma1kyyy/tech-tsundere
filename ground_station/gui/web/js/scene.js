@@ -1,7 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { PioneerMini2Model, HOTSPOT_DEFS } from './drone_model.js';
-import { buildCageWalls } from './scene_parts/cage.js';
-import { buildTrashItems } from './scene_parts/trash.js';
 import { buildScanEffect } from './scene_parts/scan.js';
 
 /* ============================================================================
@@ -65,13 +63,13 @@ const STUDIO_THEMES = {
     wireAmber: new THREE.Color(0xf59e0b),
   },
   cyclorama: {
-    bg: new THREE.Color(0xd5d2cb),
+    bg: new THREE.Color(0xbcbab4),
     fogDensity: 0.052,
-    floorColor: new THREE.Color(0xd7d4ce),
+    floorColor: new THREE.Color(0xc5c3bd),
     floorRoughness: 0.84,
     floorMetalness: 0.03,
     floorEnvIntensity: 0.23,
-    exposure: 0.88,
+    exposure: 0.81,
     hemiSky: new THREE.Color(0xffffff),
     hemiGround: new THREE.Color(0xbcb8b0),
     hemiIntensity: 0.92,
@@ -625,7 +623,7 @@ const CAMERA_PRESETS = {
   overview: {
     az: 0.56,
     el: 0.27,
-    dist: 1.32,
+    dist: 1.06,
     target: [0.0, 0.085, 0.0],
     lift: 0.0,
   },
@@ -1075,14 +1073,34 @@ export class DroneScene {
     cageGroup.visible = this.showSensorVolumes;
     this.scene.add(cageGroup);
 
-    // Настоящая клетка: три стенки из чёрной сетки на стойках,
-    // серый ковролин с белой разметкой (по фото реального стенда).
-    this.cageWalls = buildCageWalls();
-    this.scene.add(this.cageWalls.group);
-
-    // Мусор, который реально лежит на полу клетки.
-    this.trash = buildTrashItems();
-    this.scene.add(this.trash.group);
+    // Let the aircraft render first. Detailed context is assembled off the
+    // critical path and kept subdued while the operator works.
+    const addContext = async () => {
+      const [{ buildCageWalls }, { buildTrashItems }] = await Promise.all([
+        import('./scene_parts/cage.js'),
+        import('./scene_parts/trash.js'),
+      ]);
+      this.cageWalls = buildCageWalls();
+      this.trash = buildTrashItems();
+      for (const [group, opacity] of [[this.cageWalls.group, 0.035], [this.trash.group, 0.12]]) {
+        const materials = new Set();
+        group.traverse((part) => {
+          if (!part.isMesh && !part.isLine && !part.isPoints) return;
+          for (const material of (Array.isArray(part.material) ? part.material : [part.material])) {
+            if (material) materials.add(material);
+          }
+        });
+        for (const material of materials) {
+          material.transparent = true;
+          material.opacity *= opacity;
+          material.depthWrite = false;
+          material.needsUpdate = true;
+        }
+        this.scene.add(group);
+      }
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(addContext, { timeout: 1800 });
+    else setTimeout(addContext, 100);
 
     // Эффект сканирования: полупрозрачные лучи из камеры при наведении.
     this.scanEffect = buildScanEffect();

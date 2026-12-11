@@ -595,6 +595,52 @@ function createLowerChassisTubGeo() {
  * rounded triangular lightening windows (сквозные треугольные окна).
  * Local Z runs from 0 (fuselage root) to armLen (motor cup).
  */
+function createFlatTrussArmGeo(armLen, wRoot = 0.0305, wTip = 0.0212, thickness = 0.0086) {
+  const halfAt = (z) => lerp(wRoot, wTip, clamp(z / armLen, 0, 1)) * 0.5;
+  const shape = new THREE.Shape();
+  const N = 20;
+  const zEnd = armLen - 0.004;
+  shape.moveTo(0, -halfAt(0));
+  for (let i = 1; i <= N; i++) { const z = (i / N) * zEnd; shape.lineTo(z, -halfAt(z)); }
+  shape.lineTo(armLen, -halfAt(armLen) * 0.55);
+  shape.lineTo(armLen, halfAt(armLen) * 0.55);
+  for (let i = N; i >= 1; i--) { const z = (i / N) * zEnd; shape.lineTo(z, halfAt(z)); }
+  shape.lineTo(0, halfAt(0));
+  shape.closePath();
+
+  const slotLen = armLen * 0.60;
+  const slotW = 0.0066;
+  const off = 0.0043;
+  const z0 = (armLen - slotLen) * 0.5;
+  for (const s of [-1, 1]) {
+    const hole = new THREE.Path();
+    const x0 = z0, x1 = z0 + slotLen;
+    const y0 = s * off - slotW * 0.5, y1 = s * off + slotW * 0.5;
+    const r = slotW * 0.5;
+    hole.moveTo(x0 + r, y0);
+    hole.lineTo(x1 - r, y0);
+    hole.quadraticCurveTo(x1, y0, x1, y0 + r);
+    hole.lineTo(x1, y1 - r);
+    hole.quadraticCurveTo(x1, y1, x1 - r, y1);
+    hole.lineTo(x0 + r, y1);
+    hole.quadraticCurveTo(x0, y1, x0, y1 - r);
+    hole.lineTo(x0, y0 + r);
+    hole.quadraticCurveTo(x0, y0, x0 + r, y0);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness, bevelEnabled: true, bevelThickness: 0.0006,
+    bevelSize: 0.0005, bevelSegments: 1, curveSegments: 6,
+  });
+  geo.rotateY(-Math.PI / 2);
+  geo.rotateZ(Math.PI / 2);
+  geo.translate(0, thickness * 0.5, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createOpenTrussArmWebGeo(armLen, hRoot = 0.0165, hTip = 0.0115, thickness = 0.0068) {
   const shape = new THREE.Shape();
   const hAt = (z) => lerp(hRoot, hTip, clamp(z / armLen, 0, 1));
@@ -1254,6 +1300,12 @@ export class PioneerMini2Model {
         metalness: 0.92,
         envMapIntensity: 1.50,
       }),
+      armLight: new THREE.MeshStandardMaterial({ color: 0xd8d8d4, roughness: 0.42, metalness: 0.15, envMapIntensity: 1.0 }),
+      // Светлая нижняя юбка корпуса (низ изделия белый)
+      hullLight: new THREE.MeshPhysicalMaterial({ color: 0xeeece7, roughness: 0.42, metalness: 0.02, clearcoat: 0.35, envMapIntensity: 0.95 }),
+      motorBellRed: new THREE.MeshStandardMaterial({ color: 0xc4372b, roughness: 0.26, metalness: 0.18, envMapIntensity: 1.05 }),
+      legTerracotta: new THREE.MeshStandardMaterial({ color: 0xd0603a, roughness: 0.52, metalness: 0.0, envMapIntensity: 0.9 }),
+      cameraBall: new THREE.MeshPhysicalMaterial({ color: 0x141516, roughness: 0.22, metalness: 0.2, clearcoat: 0.7, envMapIntensity: 1.0 }),
       geoscanOrange: new THREE.MeshStandardMaterial({
         color: 0xea631f,
         roughness: 0.30,
@@ -1276,20 +1328,15 @@ export class PioneerMini2Model {
         roughness: 0.90,
         metalness: 0.04,
       }),
-      // Translucent glossy amber-orange polycarbonate (#F07A24)
+      // Saturated amber-orange polycarbonate propeller (#EF7418)
       propAmberPoly: new THREE.MeshPhysicalMaterial({
-        color: 0xf07a24,
-        emissive: 0x4a1a03,
-        emissiveIntensity: 0.10,
-        roughness: 0.14,
-        metalness: 0.03,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.08,
-        ior: 1.58,
-        reflectivity: 0.9,
+        color: 0xef7418,
+        roughness: 0.26,
+        metalness: 0.0,
+        opacity: 0.95,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.14,
         transparent: true,
-        opacity: 0.86,
-        envMapIntensity: 1.45,
       }),
       opticalLens: new THREE.MeshPhysicalMaterial({
         color: 0x061524,
@@ -1478,10 +1525,10 @@ export class PioneerMini2Model {
   _buildMonocoqueAndPorts() {
     const g = this.monocoqueGroup;
 
-    // Lower structural carbon-polymer monocoque tub (#1C2026)
+    // Light structural monocoque tub (низ изделия светлый)
     const tubGeo = createLowerChassisTubGeo();
     const tub = this._tagMesh(
-      new THREE.Mesh(tubGeo, this._mat('chassis', 'carbonChassis')),
+      new THREE.Mesh(tubGeo, this._mat('chassis', 'hullLight')),
       'chassis'
     );
     tub.position.set(0, 0.026, 0.003);
@@ -2050,9 +2097,9 @@ export class PioneerMini2Model {
       this.monocoqueGroup.add(armGroup);
 
       // Vertical truss web with 3 through-cut rounded triangular lightening windows!
-      const webGeo = createOpenTrussArmWebGeo(armLen, 0.0170, 0.0118, 0.0068);
+      const webGeo = createFlatTrussArmGeo(armLen, 0.0305, 0.0212, 0.0086);
       const webMesh = this._tagMesh(
-        new THREE.Mesh(webGeo, this._mat(gId, 'carbonChassis')),
+        new THREE.Mesh(webGeo, this._mat(gId, 'armLight')),
         gId
       );
       armGroup.add(webMesh);
@@ -2068,7 +2115,7 @@ export class PioneerMini2Model {
       );
       topRib.position.set(0, 0.0069, armLen * 0.5);
       topRib.rotation.x = 0.028; // matches gentle taper from hRoot to hTip
-      armGroup.add(topRib);
+      // плоский луч: продольных рёбер нет
 
       const botRib = this._tagMesh(
         new THREE.Mesh(
@@ -2079,7 +2126,7 @@ export class PioneerMini2Model {
       );
       botRib.position.set(0, -0.0068, armLen * 0.5);
       botRib.rotation.x = -0.028;
-      armGroup.add(botRib);
+      // плоский луч: продольных рёбер нет
 
       // Molded cylindrical motor cup cradle at tip of truss arm
       const motorCup = this._tagMesh(
@@ -2246,6 +2293,9 @@ export class PioneerMini2Model {
         this.propGuardsGroup.add(spoke);
       }
     }
+
+    // Real Pioneer Mini 2 has no tubular prop cage - drop the whole guard cage.
+    this.propGuardsGroup.clear();
   }
 
   /* ---------------- 3. Chrome Brushless Motors & Translucent Amber Blades ---------------- */
@@ -2321,7 +2371,7 @@ export class PioneerMini2Model {
 
       // Turned chrome-titanium motor bell cylinder
       const bellSkirt = this._tagMesh(
-        new THREE.Mesh(bellSkirtGeo, this._mat(gId, 'cncChrome')),
+        new THREE.Mesh(bellSkirtGeo, this._mat(gId, 'motorBellRed')),
         gId
       );
       spinGroup.add(bellSkirt);
@@ -2367,7 +2417,7 @@ export class PioneerMini2Model {
       this.groupMaterials.get(gId).push(bladeMat);
 
       const propHub = this._tagMesh(
-        new THREE.Mesh(sharedPropHubGeo, bladeMat),
+        new THREE.Mesh(sharedPropHubGeo, this._mat(gId, 'motorBellRed')),
         gId,
         false
       );
@@ -2432,19 +2482,19 @@ export class PioneerMini2Model {
       // Tapered conical upper leg sleeve attached to suspended chassis
       const upperCone = this._tagMesh(
         new THREE.Mesh(
-          new THREE.CylinderGeometry(0.0076, 0.0048, 0.032, 16),
-          this._mat(gId, 'titaniumDark')
+          new THREE.CylinderGeometry(0.0098, 0.0062, 0.040, 20),
+          this._mat(gId, 'legTerracotta')
         ),
         gId
       );
-      upperCone.position.set(footX, 0.036, footZ);
+      upperCone.position.set(footX, 0.040, footZ);
       this.chassisGroup.add(upperCone);
 
       // Copper / Geoscan-orange anodized damper collar ring at base of upper cone
       const damperCollar = this._tagMesh(
         new THREE.Mesh(
           new THREE.TorusGeometry(0.0052, 0.0011, 10, 20),
-          this._mat(gId, 'geoscanOrange')
+          this._mat(gId, 'legTerracotta')
         ),
         gId,
         false
@@ -2603,8 +2653,33 @@ export class PioneerMini2Model {
       ),
       'cam_main'
     );
+    // Коробчатый корпус модуля заменён чёрным шаром камеры — не торчит.
+    camHousing.visible = false;
     this.gimbalPitchGroup.add(camHousing);
     this._addCadEdges(camHousing, 'cam_main', 32, 0.22);
+
+    // ---- Чёрный шар камеры в носу (вместо коробчатого модуля OV13B10) ----
+    const camBall = this._tagMesh(
+      new THREE.Mesh(
+        new THREE.SphereGeometry(0.0128, 32, 24),
+        this._mat('cam_main', 'cameraBall')
+      ),
+      'cam_main'
+    );
+    camBall.position.set(0, 0, -0.010);
+    this.gimbalPitchGroup.add(camBall);
+
+    // Объектив на лицевой стороне шара (ось цилиндра — вперёд по +Z)
+    const camBallObjective = this._tagMesh(
+      new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0052, 0.0052, 0.0028, 20),
+        this._mat('cam_main', 'opticalLens')
+      ),
+      'cam_main'
+    );
+    camBallObjective.rotation.x = Math.PI / 2;
+    camBallObjective.position.set(0, 0, 0.0042);
+    this.gimbalPitchGroup.add(camBallObjective);
 
     // Rear finned aluminum radiator heatsink
     for (let f = 0; f < 6; f++) {
@@ -2622,6 +2697,8 @@ export class PioneerMini2Model {
 
     // Axial focus-hunting lens group (animates subtly during 'cam_main' hover micro-focus!)
     this.camFocusBarrelGroup = new THREE.Group();
+    // Старый выдвижной объектив заменён объективом на чёрном шаре.
+    this.camFocusBarrelGroup.visible = false;
     this.gimbalPitchGroup.add(this.camFocusBarrelGroup);
 
     const barrelPts = [
@@ -2682,7 +2759,7 @@ export class PioneerMini2Model {
     this.camFocusBarrelGroup.add(frontLens);
 
     this.camMainLensOrigin = new THREE.Object3D();
-    this.camMainLensOrigin.position.set(0, 0, 0.022);
+    this.camMainLensOrigin.position.set(0, 0, 0.0056);
     this.gimbalPitchGroup.add(this.camMainLensOrigin);
   }
 
