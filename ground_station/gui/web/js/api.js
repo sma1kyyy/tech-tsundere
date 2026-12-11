@@ -541,7 +541,7 @@ export const Api = {
     } else {
       payload = {
         ssid: String(ssid || '').trim(),
-        wifi_pass: String(wifi_pass || 'geoscan123'),
+        wifi_pass: String(wifi_pass ?? ''),
         ssh_pass: String(ssh_pass || 'geoscan123')
       };
     }
@@ -751,6 +751,18 @@ export const Api = {
 
   listRuns() {
     return httpJson('/api/runs', { method: 'GET' });
+  },
+
+  async configureReplay(source = 'none') {
+    const res = await httpJson('/api/replay/config', {
+      method: 'POST',
+      body: { source: String(source || 'none') }
+    });
+    if (res && res.ok !== false) {
+      store.patch({ simEnabled: Boolean(res.sim_enabled) });
+      store.refreshState().catch(() => {});
+    }
+    return res;
   },
 
   getRun(runId) {

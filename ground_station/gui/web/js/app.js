@@ -19,6 +19,8 @@ let windowManager = null;
 let lastToastIds = new Set();
 let manualExplode = 0;
 let lastNudgeTs = 0;
+let nudgeInFlight = false;
+let currentPollMs = 950;
 
 function applyCombinedExplode() {
   const effective = manualExplode;
@@ -52,7 +54,7 @@ function openOrFocusNode(hotspotId) {
 
 function toggleNodeFromDock(hotspotId) {
   if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
-  if (windowManager.isOpen(hotspotId) && sceneController.focusedHotspot === hotspotId) {
+  if (windowManager.isOpen(hotspotId)) {
     windowManager.closeWindow(hotspotId);
     const remaining = windowManager.getOpenIds();
     sceneController.focusHotspot(remaining.length ? remaining[remaining.length - 1] : null);
@@ -206,6 +208,7 @@ function bindGlobalControls() {
     btn.addEventListener('mouseenter', () => sceneController.setHoveredHotspot(id));
     btn.addEventListener('mouseleave', () => sceneController.setHoveredHotspot(null));
     btn.addEventListener('click', () => {
+      btn.blur();
       if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
       toggleNodeFromDock(id);
     });
@@ -369,45 +372,80 @@ function bindGlobalControls() {
     // WASD — направление по курсу дрона, Space — вверх, Shift — вниз, Z/X — поворот на месте
     const code = e.code || '';
     const flightKeyMap = {
-      KeyW: { fwd_m: 0.25, label: 'W · Вперёд +0.25 м', cooldown: 280 },
-      KeyS: { fwd_m: -0.25, label: 'S · Назад −0.25 м', cooldown: 280 },
-      KeyA: { right_m: -0.25, label: 'A · Влево −0.25 м', cooldown: 280 },
-      KeyD: { right_m: 0.25, label: 'D · Вправо +0.25 м', cooldown: 280 },
-      Space: { up_m: 0.20, label: 'Space · Вверх +0.20 м', cooldown: 280 },
-      ShiftLeft: { up_m: -0.20, label: 'Shift · Вниз −0.20 м', cooldown: 280 },
-      ShiftRight: { up_m: -0.20, label: 'Shift · Вниз −0.20 м', cooldown: 280 },
-      KeyZ: { yaw_deg: 25, label: 'Z · Поворот влево +25°', cooldown: 650 },
-      KeyX: { yaw_deg: -25, label: 'X · Поворот вправо −25°', cooldown: 650 },
+      KeyW: { fwd_m: 0.25, label: 'W · Вперёд +0.25 м', cooldown: 220, nudgeKey: '0.25,0,0,0' },
+      KeyS: { fwd_m: -0.25, label: 'S · Назад −0.25 м', cooldown: 220, nudgeKey: '-0.25,0,0,0' },
+      KeyA: { right_m: -0.25, label: 'A · Влево −0.25 м', cooldown: 220, nudgeKey: '0,-0.25,0,0' },
+      KeyD: { right_m: 0.25, label: 'D · Вправо +0.25 м', cooldown: 220, nudgeKey: '0,0.25,0,0' },
+      Space: { up_m: 0.20, label: 'Space · Вверх +0.20 м', cooldown: 220, nudgeKey: '0,0,0.20,0' },
+      ShiftLeft: { up_m: -0.20, label: 'Shift · Вниз −0.20 м', cooldown: 220, nudgeKey: '0,0,-0.20,0' },
+      ShiftRight: { up_m: -0.20, label: 'Shift · Вниз −0.20 м', cooldown: 220, nudgeKey: '0,0,-0.20,0' },
+      KeyZ: { yaw_deg: 25, label: 'Z · Поворот влево +25°', cooldown: 520, nudgeKey: '0,0,0,25' },
+      KeyX: { yaw_deg: -25, label: 'X · Поворот вправо −25°', cooldown: 520, nudgeKey: '0,0,0,-25' },
     };
     const binding = flightKeyMap[code];
     if (binding) {
       const flyState = store.state?.drone?.fly_state || '';
-      if (flyState === 'IN_SKY' || flyState === 'ARMED') {
+      const flightOpen = Boolean(windowManager && windowManager.isOpen('motors_front'));
+      if (flyState === 'IN_SKY' || flyState === 'ARMED' || (flightOpen && code === 'Space')) {
         e.preventDefault();
+        if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
+          document.activeElement.blur();
+        }
+      }
+      if (flyState === 'IN_SKY' || flyState === 'ARMED') {
+        const dpadBtn = document.querySelector(`[data-nudge="${binding.nudgeKey}"]`);
+        if (dpadBtn) dpadBtn.classList.add('is-key-down');
         if (e.repeat && (code === 'KeyZ' || code === 'KeyX')) return;
         const now = Date.now();
-        if (now - lastNudgeTs < binding.cooldown) return;
+        if (nudgeInFlight || (now - lastNudgeTs < binding.cooldown)) return;
         lastNudgeTs = now;
-        const { label, cooldown: _cd, ...step } = binding;
+        nudgeInFlight = true;
+        const { label, cooldown: _cd, nudgeKey: _nk, ...step } = binding;
         store.toast(label, 'info');
         try {
           const res = await Api.nudge(step);
           if (res && res.ok === false) {
             store.toast(res.error || 'Команда сдвига отклонена', 'warn');
           }
+          await store.refreshState();
         } catch (err) {
           store.toast(err?.message || 'Ошибка отправки команды сдвига', 'error');
+        } finally {
+          nudgeInFlight = false;
         }
-        await store.refreshState();
-      } else if (code !== 'ShiftLeft' && code !== 'ShiftRight' && code !== 'Space' && !e.repeat) {
-        const now = Date.now();
-        if (now - lastNudgeTs > 2200) {
-          lastNudgeTs = now;
-          store.toast('Для ручного управления сначала нажмите «Взлёт» в разделе «Поиск»', 'info');
+      } else if (code !== 'ShiftLeft' && code !== 'ShiftRight' && !e.repeat) {
+        if (code !== 'Space' || flightOpen) {
+          const now = Date.now();
+          if (now - lastNudgeTs > 2200) {
+            lastNudgeTs = now;
+            store.toast('Для ручного управления сначала нажмите «Взлёт» в разделе «Поиск»', 'info');
+          }
         }
       }
     }
   });
+
+  const clearKeyHighlights = (e) => {
+    const code = e?.code || '';
+    const map = {
+      KeyW: '0.25,0,0,0',
+      KeyS: '-0.25,0,0,0',
+      KeyA: '0,-0.25,0,0',
+      KeyD: '0,0.25,0,0',
+      Space: '0,0,0.20,0',
+      ShiftLeft: '0,0,-0.20,0',
+      ShiftRight: '0,0,-0.20,0',
+      KeyZ: '0,0,0,25',
+      KeyX: '0,0,0,-25',
+    };
+    if (code && map[code]) {
+      document.querySelector(`[data-nudge="${map[code]}"]`)?.classList.remove('is-key-down');
+    } else if (!code) {
+      document.querySelectorAll('[data-nudge].is-key-down').forEach((el) => el.classList.remove('is-key-down'));
+    }
+  };
+  window.addEventListener('keyup', clearKeyHighlights);
+  window.addEventListener('blur', () => clearKeyHighlights(null));
 }
 
 function bootstrap() {
@@ -470,6 +508,12 @@ function bootstrap() {
     renderToasts(st);
     sceneController.syncTelemetry(st);
     windowManager.updateAll(st);
+    const airborne = st?.drone?.fly_state === 'IN_SKY' || st?.drone?.fly_state === 'ARMED';
+    const wantPoll = airborne ? 420 : 950;
+    if (wantPoll !== currentPollMs) {
+      currentPollMs = wantPoll;
+      store.startPolling(wantPoll);
+    }
   });
 
   bindGlobalControls();
@@ -486,6 +530,12 @@ function bootstrap() {
     if (pod) pod.removeAttribute('hidden');
     document.body.classList.add('studio-open');
   }
+}
+
+/* Отладочный доступ к сцене: открывается только по ?debug=1,
+   нужен для проверки ракурсов, эффектов скана и наведения. */
+if (/(^|[?&])debug=1/.test(location.search)) {
+  window.__scene = sceneController;
 }
 
 bootstrap();

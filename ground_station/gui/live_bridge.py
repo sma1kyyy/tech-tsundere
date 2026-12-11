@@ -154,8 +154,8 @@ def discover_public_urls() -> List[str]:
     return urls
 
 
-def _macos_preferred_drone_ssids(dev: Optional[str] = None) -> List[str]:
-    """Возвращает список ранее подключавшихся на этом Mac Wi-Fi сетей дронов (в порядке недавности)."""
+def _macos_preferred_all_ssids(dev: Optional[str] = None) -> List[str]:
+    """Возвращает список всех ранее подключавшихся на этом Mac Wi-Fi сетей (в порядке недавности)."""
     if platform.system() != "Darwin":
         return []
     wdev = dev or _macos_wifi_device()
@@ -169,11 +169,16 @@ def _macos_preferred_drone_ssids(dev: Optional[str] = None) -> List[str]:
         )
         for line in out.splitlines()[1:]:
             s = line.strip()
-            if s and DRONE_SSID_RE.search(s):
+            if s:
                 out_ssids.append(s)
     except Exception:
         pass
     return out_ssids
+
+
+def _macos_preferred_drone_ssids(dev: Optional[str] = None) -> List[str]:
+    """Возвращает список ранее подключавшихся на этом Mac Wi-Fi сетей дронов (в порядке недавности)."""
+    return [s for s in _macos_preferred_all_ssids(dev) if DRONE_SSID_RE.search(s)]
 
 
 def ping_host(host: str) -> bool:
@@ -344,52 +349,121 @@ def scan_wifi_networks() -> List[Dict[str, Any]]:
     return items
 
 
-def connect_wifi_network(ssid: str, password: str = "geoscan123") -> Dict[str, Any]:
-    """Подключает Mac/ПК к Wi-Fi сети дрона."""
-    if not ssid or not ssid.strip():
+def _macos_corewlan_associate(ssid: str, password: str) -> Tuple[bool, str]:
+    """Запасной способ подключения к Wi-Fi через CoreWLAN Swift (обходит networksetup -3938 после скана)."""
+    swift_code = (
+        "import Foundation; import CoreWLAN; "
+        "let args = CommandLine.arguments; "
+        "guard args.count >= 2, let iface = CWWiFiClient.shared().interface() else { fputs(\"NO_IFACE\\n\", stderr); exit(2) }; "
+        "let target = args[1]; let pwd: String? = (args.count >= 3 && !args[2].isEmpty) ? args[2] : nil; "
+        "do { "
+        "let nets = try iface.scanForNetworks(withName: target); "
+        "guard let net = nets.first else { fputs(\"NOT_FOUND\\n\", stderr); exit(3) }; "
+        "try iface.associate(to: net, password: pwd); "
+        "print(\"OK\") "
+        "} catch { fputs(\"\\(error.localizedDescription)\\n\", stderr); exit(1) }"
+    )
+    try:
+        proc = subprocess.run(
+            ["swift", "-e", swift_code, "--", ssid, password],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if proc.returncode == 0 and "OK" in proc.stdout:
+            return True, ""
+        return False, (proc.stderr or proc.stdout or "").strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
+def connect_wifi_network(ssid: str, password: str = "") -> Dict[str, Any]:
+    """Подключает Mac/ПК к Wi-Fi сети дрона (с поддержкой связки ключей macOS и CoreWLAN fallback)."""
+    ssid = (ssid or "").strip()
+    password = password or ""
+    if not ssid:
         return {"ok": False, "error": "Не указан SSID сети Wi-Fi"}
     sys_name = platform.system()
     if sys_name == "Darwin":
+        cur = get_current_wifi_info()
+        if cur.get("ssid") == ssid and (ping_host("10.42.0.1") or not DRONE_SSID_RE.search(ssid)):
+            return {
+                "ok": True,
+                "already_connected": True,
+                "ssid": ssid,
+                "host": "10.42.0.1",
+                "local_ip": cur.get("local_ip"),
+                "drone_reachable": bool(cur.get("drone_reachable")),
+            }
+
         dev = _macos_wifi_device()
-        preferred_saved = ssid in _macos_preferred_drone_ssids(dev)
+        preferred_saved = ssid in _macos_preferred_all_ssids(dev)
         cmd_variants: List[List[str]] = []
-        if preferred_saved and (not password or password == "geoscan123"):
-            # Сеть PMINI2-* уже сохранена в связке ключей macOS — сначала подключаемся без подстановки SSH-пароля geoscan123
+        if not password:
             cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid])
-            if password:
-                cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid, password])
+        elif preferred_saved and password == "geoscan123":
+            cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid])
+            cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid, password])
         else:
-            base_cmd = ["networksetup", "-setairportnetwork", dev, ssid]
-            if password:
-                base_cmd.append(password)
-            cmd_variants.append(base_cmd)
-            if preferred_saved and password:
+            cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid, password])
+            if preferred_saved:
                 cmd_variants.append(["networksetup", "-setairportnetwork", dev, ssid])
 
         last_err = ""
-        for attempt in range(3):
+        connected = False
+        for attempt, cmd in enumerate(cmd_variants):
             if attempt > 0:
-                time.sleep(1.3)
-            cmd = cmd_variants[min(attempt, len(cmd_variants) - 1)]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=22)
-            combined = (proc.stdout + " " + proc.stderr).strip()
-            if proc.returncode == 0 and not any(k in proc.stdout for k in ("Failed", "Could not find", "Error")):
+                time.sleep(1.0)
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=22)
+                combined = (proc.stdout + " " + proc.stderr).strip()
+                if proc.returncode == 0 and not any(k in proc.stdout for k in ("Failed", "Could not find", "Error")):
+                    connected = True
+                    last_err = ""
+                    break
+                last_err = combined or "Ошибка подключения Wi-Fi"
+            except Exception as exc:
+                last_err = str(exc)
+
+        if not connected:
+            time.sleep(0.8)
+            cw_ok, cw_err = _macos_corewlan_associate(ssid, password)
+            if cw_ok:
+                connected = True
                 last_err = ""
-                break
-            last_err = combined or "Ошибка подключения Wi-Fi"
-            # CoreWLAN -3938 tmpErr возникает, если радиомодуль ещё завершает предыдущий scanForNetworks
-        if last_err:
-            if "-3938" in last_err or "-3900" in last_err:
+            elif cw_err and "NOT_FOUND" in cw_err:
+                last_err = f"Сеть «{ssid}» не найдена в эфире. Проверьте питание дрона и повторите скан."
+            elif cw_err:
+                last_err = f"{last_err or cw_err}"
+
+        if not connected:
+            if "-3938" in last_err or "-3900" in last_err or "password" in last_err.lower() or "auth" in last_err.lower():
                 last_err = (
-                    f"Не подошёл пароль Wi-Fi для «{ssid}» (у каждого PMINI2-* свой пароль на QR-наклейке). "
-                    "Введите пароль от этого дрона во вкладке «Подключение» или выберите сеть дрона в меню Wi-Fi сверху на Mac — борт подхватится автоматически!"
+                    f"Не удалось подключиться к «{ssid}»: неверный пароль Wi-Fi или сеть занята. "
+                    "Нажмите значок глаза рядом с паролем, чтобы проверить введённые символы (у каждого PMINI2-* свой пароль на QR-наклейке; оставьте поле пустым для сохранённой сети Mac)."
                 )
-            return {"ok": False, "error": last_err}
+            return {"ok": False, "error": last_err or f"Не удалось подключиться к «{ssid}»"}
+
         for _ in range(16):
             if ping_host("10.42.0.1"):
-                return {"ok": True, "ssid": ssid, "host": "10.42.0.1"}
+                cur_after = get_current_wifi_info()
+                return {
+                    "ok": True,
+                    "ssid": ssid,
+                    "host": "10.42.0.1",
+                    "local_ip": cur_after.get("local_ip"),
+                    "drone_reachable": True,
+                }
             time.sleep(0.5)
-        return {"ok": True, "ssid": ssid, "host": "10.42.0.1", "note": "Wi-Fi подключён, ожидаем пинг 10.42.0.1"}
+        cur_after = get_current_wifi_info()
+        return {
+            "ok": True,
+            "ssid": ssid,
+            "host": "10.42.0.1",
+            "local_ip": cur_after.get("local_ip"),
+            "drone_reachable": False,
+            "note": "Wi-Fi подключён, ожидаем отклик борта 10.42.0.1",
+        }
     elif sys_name == "Linux":
         cmd = ["nmcli", "dev", "wifi", "connect", ssid]
         if password:
@@ -538,10 +612,25 @@ class DroneBridge:
         # Зафиксированные на карте объекты в текущей живой сессии (с Spatial NMS)
         self._map_lock = threading.Lock()
         self.live_map_items: List[Dict[str, Any]] = []
+        self._live_mosaic_canvas: Any = None
+        self._live_mosaic_dist: Any = None
+        self._live_mosaic_jpeg: Optional[bytes] = None
+        self._live_mosaic_frames: int = 0
+        self._last_mosaic_ts: float = 0.0
 
         # Визуальный сканер сетки/препятствий передней камеры MAIN и автономный исследователь + 3D-карта
         self._net_scanner = ForwardNetScanner()
         self.explorer = VisionExplorer(self, self.received_dir)
+
+        # Офлайн демо-воспроизведение реальных полётов и датасета команды для защиты проекта
+        self._replay_lock = threading.Lock()
+        self.replay_source: str = "none"  # "none" | "team_nadir" | "team_wide" | "drone_dualcam" | "dataset_gallery"
+        self._replay_cap: Any = None
+        self._replay_cap_path: str = ""
+        self._replay_gallery_paths: List[Path] = []
+        self._replay_gallery_idx: int = 0
+        self._replay_gallery_ts: float = 0.0
+        self._replay_last_frame: Any = None
 
         if self.sim_enabled:
             self.ensure_vision_running()
@@ -569,6 +658,13 @@ class DroneBridge:
         except Exception:
             pass
         self.sim._running = False
+        with self._replay_lock:
+            if self._replay_cap is not None:
+                try:
+                    self._replay_cap.release()
+                except Exception:
+                    pass
+                self._replay_cap = None
         self._outbox_wake.set()
         try:
             self.relay_client.stop()
@@ -600,9 +696,9 @@ class DroneBridge:
                 torch.set_num_threads(max(1, opt_threads))
 
             if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
-                devices = ["mps", "cpu", "auto"]
+                devices = (["openvino:cpu", "mps", "cpu", "auto"] if has_ov else ["mps", "cpu", "auto"])
             elif torch.cuda.is_available():
-                devices = ["cuda:0", "cpu", "auto"]
+                devices = (["cuda:0", "openvino:cpu", "cpu", "auto"] if has_ov else ["cuda:0", "cpu", "auto"])
         except Exception:
             pass
 
@@ -615,6 +711,18 @@ class DroneBridge:
 
     def _pick_default_weights(self) -> str:
         dev = self._pick_default_device().lower()
+        # Приоритет #1: обученная 4-классовая модель команды (metal, other, paper, plastic)
+        has_ov = False
+        try:
+            has_ov = importlib.util.find_spec("openvino") is not None
+        except Exception:
+            has_ov = False
+        if has_ov and (ROOT / "AICode/team_best_4class_openvino_model").exists():
+            return "AICode/team_best_4class_openvino_model"
+        if (ROOT / "AICode/team_best_4class.pt").exists():
+            return "AICode/team_best_4class.pt"
+        if has_ov and (ROOT / "AICode/best_int8_openvino_model").exists():
+            return "AICode/best_int8_openvino_model"
         if dev.startswith("cuda"):
             candidates = (
                 "yolo26x.pt",
@@ -632,8 +740,6 @@ class DroneBridge:
                 "yolo26x.pt",
             )
         else:
-            # Local macOS MPS / CPU: default to lightweight yolo26n (~18 ms) so
-            # unified GPU headroom stays free for 60-120 FPS WebGL2 rendering.
             candidates = (
                 "yolo26n.pt",
                 "yolo26x.pt",
@@ -681,14 +787,137 @@ class DroneBridge:
 
     def toggle_simulator(self, enabled: bool) -> Dict[str, Any]:
         self.sim_enabled = bool(enabled)
+        if not self.sim_enabled:
+            with self._replay_lock:
+                self.replay_source = "none"
+                if self._replay_cap is not None:
+                    try:
+                        self._replay_cap.release()
+                    except Exception:
+                        pass
+                    self._replay_cap = None
+                    self._replay_cap_path = ""
         self._yolo_ready = False
         self.ensure_vision_running()
         return {
             "ok": True,
             "enabled": self.sim_enabled,
             "sim_enabled": self.sim_enabled,
+            "replay_source": self.replay_source,
             "mode": self.get_mode(),
         }
+
+    def configure_replay(self, source: str = "none") -> Dict[str, Any]:
+        """
+        Переключает источник живого видеопотока для офлайн-защиты проекта без физического дрона:
+        - 'none' / 'sim': интерактивный 2-камерный 3D-симулятор с реальной текстурой арены
+        - 'team_nadir': реальный видеопролёт команды над клеткой (team_flight_nadir.mp4)
+        - 'team_wide': реальное обзорное видео полёта в клетке (team_flight_wide.mp4)
+        - 'drone_dualcam': запись двухкамерного вылета БПЛА (demo_dualcam_yolo_*.mp4)
+        - 'dataset_gallery': фотогалерея датасета команды с живым распознаванием 4 фракций YOLO
+        """
+        req = str(source or "none").strip().lower()
+        if req in ("sim", "off", ""):
+            req = "none"
+        allowed = ("none", "team_nadir", "team_wide", "drone_dualcam", "dataset_gallery")
+        if req not in allowed:
+            return {"ok": False, "error": f"Неизвестный источник демо: {req}"}
+
+        with self._replay_lock:
+            was_same_gallery = (req == "dataset_gallery" and self.replay_source == "dataset_gallery")
+            if self._replay_cap is not None and req != self.replay_source:
+                try:
+                    self._replay_cap.release()
+                except Exception:
+                    pass
+                self._replay_cap = None
+                self._replay_cap_path = ""
+                self._replay_last_frame = None
+
+            self.replay_source = req
+            if req == "dataset_gallery":
+                ds_dir = ROOT / "pioneer_kit" / "demo_media" / "dataset_frames"
+                self._replay_gallery_paths = sorted(ds_dir.glob("*.jpg")) if ds_dir.is_dir() else []
+                if was_same_gallery and self._replay_gallery_paths:
+                    self._replay_gallery_idx = (self._replay_gallery_idx + 1) % len(self._replay_gallery_paths)
+                self._replay_gallery_ts = time.monotonic()
+                self._replay_last_frame = None
+
+        self.sim_enabled = True
+        self.yolo_enabled = True
+        self._yolo_ready = False
+        self.ensure_vision_running()
+        return {
+            "ok": True,
+            "replay_source": self.replay_source,
+            "sim_enabled": self.sim_enabled,
+            "gallery_index": self._replay_gallery_idx,
+            "gallery_count": len(self._replay_gallery_paths),
+        }
+
+    def _read_replay_frames(self) -> Tuple[Any, Any, str]:
+        """Возвращает (main_bgr, opt_bgr, mode_label) для активного демо-режима."""
+        import cv2
+
+        with self._replay_lock:
+            src = self.replay_source
+            if src == "dataset_gallery":
+                if not self._replay_gallery_paths:
+                    ds_dir = ROOT / "pioneer_kit" / "demo_media" / "dataset_frames"
+                    self._replay_gallery_paths = sorted(ds_dir.glob("*.jpg")) if ds_dir.is_dir() else []
+                paths = self._replay_gallery_paths
+                if not paths:
+                    return None, None, "DATASET"
+                now_m = time.monotonic()
+                if self._replay_last_frame is None or (now_m - self._replay_gallery_ts) >= 3.4:
+                    if self._replay_last_frame is not None:
+                        self._replay_gallery_idx = (self._replay_gallery_idx + 1) % len(paths)
+                    self._replay_gallery_ts = now_m
+                    p = paths[self._replay_gallery_idx % len(paths)]
+                    img = cv2.imread(str(p), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        self._replay_last_frame = cv2.resize(img, (1080, 720), interpolation=cv2.INTER_AREA)
+                frm = self._replay_last_frame.copy() if self._replay_last_frame is not None else None
+                idx_lbl = (self._replay_gallery_idx % len(paths)) + 1
+                return frm, frm, f"DATASET {idx_lbl}/{len(paths)}"
+
+            video_map = {
+                "team_nadir": (ROOT / "pioneer_kit" / "demo_media" / "team_flight_nadir.mp4", "TEAM FLIGHT"),
+                "team_wide": (ROOT / "pioneer_kit" / "demo_media" / "team_flight_wide.mp4", "ARENA VIDEO"),
+                "drone_dualcam": (
+                    ROOT / "pioneer_kit" / "received" / "live_session" / "demo_dualcam_yolo_20261211_172652.mp4",
+                    "UAV RECORD",
+                ),
+            }
+            entry = video_map.get(src)
+            if not entry or not entry[0].is_file():
+                return None, None, "SIM 3D"
+            vpath, lbl = entry
+            if self._replay_cap is None or self._replay_cap_path != str(vpath):
+                if self._replay_cap is not None:
+                    try:
+                        self._replay_cap.release()
+                    except Exception:
+                        pass
+                self._replay_cap = cv2.VideoCapture(str(vpath))
+                self._replay_cap_path = str(vpath)
+
+            ok, frame = self._replay_cap.read()
+            if not ok or frame is None:
+                self._replay_cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok, frame = self._replay_cap.read()
+            if not ok or frame is None:
+                return None, None, lbl
+
+            if src == "drone_dualcam" and frame.shape[1] >= frame.shape[0] * 1.85:
+                mid = frame.shape[1] // 2
+                left_m = cv2.resize(frame[:, :mid], (1080, 720), interpolation=cv2.INTER_LINEAR)
+                right_o = cv2.resize(frame[:, mid:], (1280, 800), interpolation=cv2.INTER_LINEAR)
+                return left_m, right_o, lbl
+
+            main_f = cv2.resize(frame, (1080, 720), interpolation=cv2.INTER_LINEAR)
+            opt_f = cv2.resize(frame, (1280, 800), interpolation=cv2.INTER_LINEAR)
+            return main_f, opt_f, lbl
 
     def configure_relay_client(self, enabled: bool, server_url: str = "") -> Dict[str, Any]:
         if enabled:
@@ -1173,11 +1402,12 @@ class DroneBridge:
             return {"ok": True, "networks": scan_wifi_networks(), "source": "mac_relay"}
         if path == "/host/wifi/connect":
             ssid = str(body.get("ssid", "")).strip()
-            pw = str(body.get("password", "") or "geoscan123")
+            pw = str(body.get("password", "") or "")
             res = connect_wifi_network(ssid, pw)
             if res.get("ok") and ssid and DRONE_SSID_RE.search(ssid):
                 self._last_wifi_ssid = ssid
-                self._last_wifi_pass = pw
+                if pw:
+                    self._last_wifi_pass = pw
             return res
         if path == "/host/drone/connect":
             cur_wifi = get_current_wifi_info()
@@ -1232,7 +1462,7 @@ class DroneBridge:
                 return cached
         return scan_wifi_networks()
 
-    def connect_effective_wifi(self, ssid: str, password: str = "geoscan123") -> Dict[str, Any]:
+    def connect_effective_wifi(self, ssid: str, password: str = "") -> Dict[str, Any]:
         if ssid and DRONE_SSID_RE.search(ssid):
             self._last_wifi_ssid = ssid.strip()
             if password:
@@ -1370,6 +1600,8 @@ class DroneBridge:
                     and cur_st.get("no_mpph264_conflict") is True
                     and cur_st.get("onboard_vision_explore") is True
                     and cur_st.get("opt_yaw_control_fix") is True
+                    and cur_st.get("opt_shm_drain_fix") is True
+                    and cur_st.get("vision_360_nose_first") is True
                     and cur_st.get("main_shm_ready", True) is not False
                     and cur_st.get("opt_shm_ready", True) is not False
                 ):
@@ -1485,6 +1717,41 @@ expect {{
                 if self.is_agent_alive():
                     cur_st = self._direct_status if isinstance(self._direct_status, dict) else self.agent_get_json("/status")
                     if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION:
+                        # Pioneer Mini 2 fresh-boot quirk: shmsink sockets exist but sometimes deliver 0 FPS
+                        # until media-server.service is restarted once. Wait briefly and auto-recover if needed!
+                        fps_t0 = time.monotonic()
+                        while time.monotonic() - fps_t0 < 4.5:
+                            if float(cur_st.get("camera_fps") or 0) > 0.5 and float(cur_st.get("opt_camera_fps") or 0) > 0.5:
+                                break
+                            time.sleep(0.6)
+                            try:
+                                cur_st = self.agent_get_json("/status")
+                            except Exception:
+                                break
+                        if float(cur_st.get("camera_fps") or 0) <= 0.1 or float(cur_st.get("opt_camera_fps") or 0) <= 0.1:
+                            rec_cmd = f"printf '%s\\n' {q_pass} | sudo -S -p '' systemctl restart media-server.service 2>/dev/null || true"
+                            rec_env = dict(env)
+                            rec_env["REC_CMD"] = rec_cmd
+                            rec_exp = f"""
+set timeout 18
+spawn ssh {ssh_opts} $env(SSH_TARGET) $env(REC_CMD)
+expect {{
+  -re "(?i)password:" {{ send -- "$env(DRONE_PASS)\\r"; exp_continue }}
+  eof
+}}
+"""
+                            try:
+                                subprocess.run(["/usr/bin/expect", "-c", rec_exp], env=rec_env, capture_output=True, timeout=20)
+                            except Exception:
+                                pass
+                            for _ in range(10):
+                                time.sleep(0.6)
+                                try:
+                                    cur_st = self.agent_get_json("/status")
+                                    if float(cur_st.get("camera_fps") or 0) > 0.5 and float(cur_st.get("opt_camera_fps") or 0) > 0.5:
+                                        break
+                                except Exception:
+                                    pass
                         self.sim_enabled = False
                         self._direct_status = cur_st
                         self._direct_last_ts = time.time()
@@ -1606,7 +1873,8 @@ expect {{
         fail_streak = 0
         while not self._closed:
             time.sleep(3.0)
-            if self._closed or self.is_relay_receiving() or self._auto_bootstrapping:
+            # В режиме 3D-симулятора или облачного релея НИКОГДА не перехватываем управление на физический борт!
+            if self._closed or self.sim_enabled or self.is_relay_receiving() or self._auto_bootstrapping:
                 continue
             try:
                 if not ping_host(self.host):
@@ -1725,6 +1993,8 @@ expect {{
 
         with self._map_lock:
             pinned = list(self.live_map_items)
+            has_live_mosaic = self._live_mosaic_jpeg is not None
+            live_mosaic_frames = self._live_mosaic_frames
 
         combined = dets_main + dets_opt
         return {
@@ -1752,6 +2022,9 @@ expect {{
             "available_models": self.available_models(),
             "available_devices": self.available_devices(),
             "live_map_items": pinned,
+            "has_live_mosaic": has_live_mosaic,
+            "live_mosaic_frames": live_mosaic_frames,
+            "replay_source": self.replay_source,
         }
 
     def _resolve_model_source(self, weights: str, device: str) -> Tuple[str, bool]:
@@ -1880,14 +2153,21 @@ expect {{
                 cv2.LINE_AA,
             )
 
+        fract_colors = {
+            "plastic": ((225, 150, 18), (115, 68, 8)),
+            "metal":   ((32, 140, 238), (16, 68, 128)),
+            "paper":   ((105, 185, 32), (42, 88, 14)),
+            "other":   ((168, 84, 224), (82, 36, 114)),
+        }
         for det in detections:
             x1, y1, x2, y2 = [int(v) for v in det["bbox"]]
             cls_name = str(det.get("class", "waste"))
             conf = float(det.get("conf", 0.0))
-            cv2.rectangle(canvas, (x1, y1), (x2, y2), box_color, 2)
+            b_col, t_col = fract_colors.get(cls_name.lower(), (box_color, tag_bg))
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), b_col, 2)
             lbl = f"{cls_name} {conf * 100:.0f}%"
             tw = len(lbl) * 10 + 10
-            cv2.rectangle(canvas, (x1, max(0, y1 - 22)), (min(w - 1, x1 + tw), y1), tag_bg, -1)
+            cv2.rectangle(canvas, (x1, max(0, y1 - 22)), (min(w - 1, x1 + tw), y1), t_col, -1)
             cv2.putText(
                 canvas,
                 lbl,
@@ -1965,7 +2245,13 @@ expect {{
                 mode_label = "DIRECT"
 
                 try:
-                    if self.sim_enabled:
+                    if self.replay_source != "none":
+                        main_bgr, opt_bgr, mode_label = self._read_replay_frames()
+                        if main_bgr is None and opt_bgr is None:
+                            mode_label = "SIM 3D"
+                            main_bgr, sim_main_dets = self.sim.render_main_frame()
+                            opt_bgr, sim_opt_dets = self.sim.render_opt_frame()
+                    elif self.sim_enabled:
                         mode_label = "SIM 3D"
                         main_bgr, sim_main_dets = self.sim.render_main_frame()
                         opt_bgr, sim_opt_dets = self.sim.render_opt_frame()
@@ -2130,6 +2416,16 @@ expect {{
 
                 if opt_bgr is not None:
                     opt_bgr = _ensure_bgr(opt_bgr)
+                    if (
+                        st_now.get("fly_state") == "IN_SKY"
+                        and cur_alt >= 0.55
+                        and (time.monotonic() - self._last_mosaic_ts) >= 0.65
+                    ):
+                        self._last_mosaic_ts = time.monotonic()
+                        try:
+                            self._update_live_mosaic(opt_bgr, st_now, is_sim=bool(self.sim_enabled))
+                        except Exception:
+                            pass
                     hud_opt = (
                         f"OPT -90 TRASH SCANNER [{mode_label}] | {model_badge} | "
                         f"{self._opt_fps:.1f} FPS | {cur_yolo_ms:.0f}ms | trash: {len(draw_opt_dets)}"
@@ -2307,7 +2603,8 @@ expect {{
 
             try:
                 yolo_dets, ms = self._predict_single_frame(chosen_frame, cam_to_run)
-                if self.sim_enabled:
+                is_team_4class = "team_best_4class" in str(self.yolo_weights)
+                if self.sim_enabled and self.replay_source == "none" and not is_team_4class:
                     final_dets = self._merge_with_sim_dets(yolo_dets, chosen_sim, cam_to_run)
                 else:
                     final_dets = yolo_dets
@@ -2345,14 +2642,17 @@ expect {{
                             or (self.yolo_target in ("opt", "both") and self._detections_opt)
                         )
                 if has_dets and st and st.get("fly_state") == "IN_SKY":
-                    self._last_auto_pin_ts = time.monotonic()
-                    try:
-                        pin_cam = "opt" if (cur_g >= -20.0 and self._opt_connected) else "auto"
-                        self.capture_and_pin_detections(camera=pin_cam, save_full_snapshot=False)
-                    except Exception:
-                        pass
+                    alt_now = float(st.get("dist_m") or (st.get("nose_position") or [0, 0, 0])[2] or 0.0)
+                    if alt_now >= 0.45:
+                        self._last_auto_pin_ts = time.monotonic()
+                        try:
+                            pin_cam = "opt" if (cur_g >= -20.0 and self._opt_connected) else "auto"
+                            self.capture_and_pin_detections(camera=pin_cam, save_full_snapshot=False)
+                        except Exception:
+                            pass
 
-            time.sleep(0.015)
+            # Ограничиваем частоту CPU-инференса до ~12 FPS, чтобы не перегружать CPU, WebGL и симулятор
+            time.sleep(0.065 if self.yolo_device in ("cpu", "openvino:cpu") else 0.020)
 
     def _fast_cached_drone_status(self) -> Optional[Dict[str, Any]]:
         if self.sim_enabled:
@@ -2385,7 +2685,7 @@ expect {{
                 cv2.line(img, (cx, cy - 52), (cx, cy + 52), (120, 205, 55), 1, cv2.LINE_AA)
                 cv2.putText(
                     img,
-                    "CAM 02 · OPT OV9281 (-90 NADIR STANDBY)",
+                    "CAM 02 | OPT OV9281 (-90 NADIR STANDBY)",
                     (118, 255),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.70,
@@ -2425,7 +2725,7 @@ expect {{
             cv2.rectangle(img, (20, 20), (700, 430), (140, 95, 36), 2)
             cv2.putText(
                 img,
-                "CAM 01 · MAIN OV13B10 (SERVO GIMBAL STANDBY)",
+                "CAM 01 | MAIN OV13B10 (SERVO GIMBAL STANDBY)",
                 (82, 205),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.70,
@@ -2604,6 +2904,9 @@ expect {{
                 item_right = round(drone_right + off_right, 3)
                 x_m = item_right
                 y_m = item_fwd
+                if abs(x_m) > 1.46 or abs(y_m) > 1.46:
+                    # Отсекаем ложные проекции за пределами сетки клетки 3.0 x 3.0 м
+                    continue
                 cls_name = str(det.get("class", "waste"))
                 if cls_name.strip().lower() in ("legs", "person"):
                     # Ноги оператора/людей за сеткой не считаем мусором на карте пола (но оставляем в радаре препятствий MAIN)
@@ -2684,6 +2987,74 @@ expect {{
             "items": items_snapshot,
         }
 
+    def _update_live_mosaic(self, opt_bgr: Any, st: Dict[str, Any], is_sim: bool = False) -> None:
+        """Инкрементально сшивает реальный ортофотоплан пола клетки в полёте (Voronoi min-distance без двоения)."""
+        import cv2
+        import numpy as np
+
+        nose = st.get("nose_position")
+        if not isinstance(nose, (list, tuple)) or len(nose) < 3:
+            return
+        fwd_m, right_m = float(nose[0]), float(nose[1])
+        z_m = float(st.get("dist_m") or nose[2] or 0.0)
+        if z_m < 0.55:
+            return
+        ori = st.get("orientation")
+        if isinstance(ori, (list, tuple)) and len(ori) >= 2:
+            if abs(float(ori[0])) > 10.0 or abs(float(ori[1])) > 10.0:
+                return
+        yaw_deg = float(st.get("yaw_deg") or 0.0)
+        out_sz = 900
+        px_per_m = out_sz / 3.0
+        h, w = opt_bgr.shape[:2]
+        fov_h = 84.0 if is_sim else 48.0
+        fx = (w * 0.5) / math.tan(math.radians(fov_h) * 0.5)
+        s_px = (z_m / fx) * px_per_m
+
+        # В симуляторе OPT: верх кадра (-v) = +fwd, право (+u) = +right (поворот yaw_deg CCW).
+        # На реальном Pioneer Mini 2 OPT: -u = +fwd, -v = +right (поворот на +90° относительно сима).
+        ang = math.radians(yaw_deg if is_sim else (yaw_deg + 90.0))
+        ca, sa = math.cos(ang) * s_px, math.sin(ang) * s_px
+        cu, cv_c = w * 0.5, h * 0.5
+        ox0 = (right_m + 1.5) * px_per_m
+        oy0 = (1.5 - fwd_m) * px_per_m
+        M = np.array([
+            [ca, sa, ox0 - (ca * cu + sa * cv_c)],
+            [-sa, ca, oy0 - (-sa * cu + ca * cv_c)],
+        ], dtype=np.float64)
+
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        rad = np.hypot((xx - cu) / max(1.0, cu), (yy - cv_c) / max(1.0, cv_c))
+        bmask = np.zeros((h, w), dtype=np.uint8)
+        m_pad = max(8, min(20, min(h, w) // 25))
+        bmask[m_pad:h - m_pad, m_pad:w - m_pad] = 255
+
+        w_img = cv2.warpAffine(opt_bgr, M, (out_sz, out_sz), flags=cv2.INTER_LINEAR, borderValue=(128, 128, 128))
+        w_m = cv2.warpAffine(bmask, M, (out_sz, out_sz), flags=cv2.INTER_NEAREST) > 127
+        w_r = cv2.warpAffine(rad, M, (out_sz, out_sz), flags=cv2.INTER_LINEAR, borderValue=99.0)
+        w_r[~w_m] = 99.0
+
+        with self._map_lock:
+            if self._live_mosaic_canvas is None:
+                self._live_mosaic_canvas = np.full((out_sz, out_sz, 3), (128, 128, 128), dtype=np.uint8)
+                self._live_mosaic_dist = np.full((out_sz, out_sz), 99.0, dtype=np.float32)
+            better = w_m & (w_r < self._live_mosaic_dist)
+            if np.any(better):
+                self._live_mosaic_canvas[better] = w_img[better]
+                self._live_mosaic_dist[better] = w_r[better]
+                self._live_mosaic_frames += 1
+                ok, jpg = cv2.imencode(".jpg", self._live_mosaic_canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
+                if ok:
+                    self._live_mosaic_jpeg = jpg.tobytes()
+
+    def get_live_mosaic_jpeg(self) -> Optional[bytes]:
+        with self._map_lock:
+            return self._live_mosaic_jpeg
+
     def clear_live_map(self) -> None:
         with self._map_lock:
             self.live_map_items.clear()
+            self._live_mosaic_canvas = None
+            self._live_mosaic_dist = None
+            self._live_mosaic_jpeg = None
+            self._live_mosaic_frames = 0

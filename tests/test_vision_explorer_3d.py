@@ -188,7 +188,7 @@ class TestVisionExplorerEndToEndHTTP(unittest.TestCase):
                 # 3. Ждём завершения автономного цикла (взлёт -> пролёты до сеток -> развороты -> возврат -> мягкая посадка -> экспорт 3D)
                 t0 = time.monotonic()
                 final_st = None
-                while time.monotonic() - t0 < 55.0:
+                while time.monotonic() - t0 < 75.0:
                     time.sleep(0.6)
                     with urlopen(base + "/api/explore/status", timeout=4) as r:
                         st = json.loads(r.read().decode("utf-8"))
@@ -442,9 +442,9 @@ class TestPrecisionAndWifiBlackoutChaos(unittest.TestCase):
                 time.sleep(0.35)
                 wifi_cut.set()
 
-                # Ждём, пока станция зафиксирует потерю связи, а борт ПОЛНОСТЬЮ завершит полёт в оффлайне!
+                # Ждём, пока станция зафиксирует потерю связи, а борт ПОЛНОСТЬЮ завершит 360° скан + облёт в оффлайне!
                 t0 = time.monotonic()
-                while time.monotonic() - t0 < 25.0:
+                while time.monotonic() - t0 < 40.0:
                     if not agent.explore_active and agent.explore_stage == "complete":
                         break
                     time.sleep(0.25)

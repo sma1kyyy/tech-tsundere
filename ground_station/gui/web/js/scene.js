@@ -1,5 +1,8 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { PioneerMini2Model, HOTSPOT_DEFS } from './drone_model.js';
+import { buildCageWalls } from './scene_parts/cage.js';
+import { buildTrashItems } from './scene_parts/trash.js';
+import { buildScanEffect } from './scene_parts/scan.js';
 
 /* ============================================================================
    TECH-TSUNDERE // GEOSCAN PIONEER MINI 2 — REAL-TIME WEBGL STUDIO & CHOREOGRAPHY
@@ -63,7 +66,7 @@ const STUDIO_THEMES = {
   },
   cyclorama: {
     bg: new THREE.Color(0xd5d2cb),
-    fogDensity: 0.095,
+    fogDensity: 0.052,
     floorColor: new THREE.Color(0xd7d4ce),
     floorRoughness: 0.84,
     floorMetalness: 0.03,
@@ -338,6 +341,8 @@ function createMainScanSliceShaderMaterial() {
       uTime: { value: 0 },
       uOpacity: { value: 0 },
       uThemeBlend: { value: 0 },
+      uTrash: { value: Array.from({ length: 12 }, () => new THREE.Vector2(0, 0)) },
+      uTrashCount: { value: 0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -350,6 +355,8 @@ function createMainScanSliceShaderMaterial() {
       uniform float uTime;
       uniform float uOpacity;
       uniform float uThemeBlend;
+      uniform vec2 uTrash[12];
+      uniform float uTrashCount;
       varying vec2 vUv;
 
       void main() {
@@ -525,12 +532,17 @@ function createOptFloorGridShaderMaterial() {
           * (1.0 - smoothstep(0.25, 0.92, rTof));
         float tofSpot = 1.0 - smoothstep(0.0, 0.055, rTof);
 
-        // 4. Simulated RK3576 NPU waste-capture candidate lock cells pulsing inside grid
-        float cellHash = fract(sin(dot(cellCoord, vec2(12.9898, 78.233))) * 43758.5453);
-        float cellPulse = 0.5 + 0.5 * sin(uTime * 4.2 + cellHash * 18.0);
-        float isTargetCell = step(0.84, cellHash) * step(boxR, 0.74);
-        float cellBorder = (1.0 - smoothstep(0.04, 0.11, min(cellEdge.x, cellEdge.y)));
-        float targetHighlight = isTargetCell * cellPulse * (0.24 + 0.65 * cellBorder);
+        // 4. Метки отсканированного мусора — ровно на 3D-моделях предметов
+        float targetHighlight = 0.0;
+        for (int ti = 0; ti < 12; ti++) {
+          if (float(ti) >= uTrashCount) break;
+          vec2 tp = uTrash[ti];
+          float td = length(p - tp);
+          float ring = smoothstep(0.10, 0.062, td) * (1.0 - smoothstep(0.062, 0.10, td));
+          float disc = (1.0 - smoothstep(0.0, 0.05, td)) * 0.30;
+          float tpulse = 0.55 + 0.45 * sin(uTime * 2.6 + float(ti) * 1.7);
+          targetHighlight += (ring * 1.10 + disc) * tpulse;
+        }
 
         vec3 cCyan = mix(vec3(0.24, 0.86, 1.24), vec3(0.01, 0.48, 0.78), uThemeBlend);
         vec3 cAmber = mix(vec3(1.32, 0.50, 0.14), vec3(0.86, 0.27, 0.05), uThemeBlend);
@@ -611,10 +623,10 @@ function createFloorReticleShaderMaterial() {
 
 const CAMERA_PRESETS = {
   overview: {
-    az: 0.58,
-    el: 0.33,
-    dist: 0.78,
-    target: [0.0, 0.065, 0.01],
+    az: 0.56,
+    el: 0.27,
+    dist: 1.32,
+    target: [0.0, 0.085, 0.0],
     lift: 0.0,
   },
   power_link: {
@@ -634,10 +646,10 @@ const CAMERA_PRESETS = {
   cam_opt: {
     // Signature under-belly dive: frames OV9281 + VI5300 optics AND vertical ToF laser cone + floor capture grid
     az: 0.38,
-    el: -0.14,
+    el: -0.10,
     dist: 0.40,
-    target: [-0.02, 0.112, 0.010],
-    lift: 0,
+    target: [-0.02, 0.105, 0.010],
+    lift: 0.155,
   },
   motors_front: {
     az: 0.76,
@@ -929,8 +941,8 @@ export class DroneScene {
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 0.25;
-    this.keyLight.shadow.camera.far = 7.2;
-    const d = 1.15;
+    this.keyLight.shadow.camera.far = 7.5;
+    const d = 1.65;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -1063,6 +1075,19 @@ export class DroneScene {
     cageGroup.visible = this.showSensorVolumes;
     this.scene.add(cageGroup);
 
+    // Настоящая клетка: три стенки из чёрной сетки на стойках,
+    // серый ковролин с белой разметкой (по фото реального стенда).
+    this.cageWalls = buildCageWalls();
+    this.scene.add(this.cageWalls.group);
+
+    // Мусор, который реально лежит на полу клетки.
+    this.trash = buildTrashItems();
+    this.scene.add(this.trash.group);
+
+    // Эффект сканирования: полупрозрачные лучи из камеры при наведении.
+    this.scanEffect = buildScanEffect();
+    this.scene.add(this.scanEffect.group);
+
     // Dynamic Contact Shadow directly beneath the drone
     this.contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(0.56, 0.56),
@@ -1074,7 +1099,7 @@ export class DroneScene {
       })
     );
     this.contactShadow.rotation.x = -Math.PI / 2;
-    this.contactShadow.position.y = 0.0022;
+    this.contactShadow.position.y = 0.0030;
     this.scene.add(this.contactShadow);
 
     // 3D Pinned Waste Markers Group
@@ -1285,6 +1310,17 @@ export class DroneScene {
     this.optFloorGridMesh.visible = false;
     this.optFloorGridMesh.renderOrder = 5;
     this.scene.add(this.optFloorGridMesh);
+
+    // Оранжевые метки «отсканированного мусора» — точно на 3D-моделях предметов.
+    // В шейдере p.y соответствует мировой оси -Z, поэтому Z меняет знак.
+    if (this.trash && this.optFloorGridMat.uniforms.uTrash) {
+      const n = Math.min(this.trash.items.length, 12);
+      for (let i = 0; i < n; i++) {
+        const it = this.trash.items[i];
+        this.optFloorGridMat.uniforms.uTrash.value[i].set(it.x / 1.5, -it.z / 1.5);
+      }
+      this.optFloorGridMat.uniforms.uTrashCount.value = n;
+    }
   }
 
   /* ---------------- Public Choreography, Theme & Skin Control API ---------------- */
@@ -1409,9 +1445,9 @@ export class DroneScene {
         const fwd = clamp(Number(d.nose_position[0]) || 0, -1.35, 1.35);
         const right = clamp(Number(d.nose_position[1]) || 0, -1.35, 1.35);
         const alt = clamp(Number(d.nose_position[2]) || 0, 0, 2.25);
-        this.telemetryPos.set(-right * 0.65, alt * 0.42, fwd * 0.65);
+        this.telemetryPos.set(-right * 0.88, alt * 0.80, fwd * 0.88);
       } else if (typeof d.dist_m === 'number' && this.telemetryAirborne) {
-        this.telemetryPos.set(0, clamp(d.dist_m, 0, 2.2) * 0.42, 0);
+        this.telemetryPos.set(0, clamp(d.dist_m, 0, 2.2) * 0.80, 0);
       } else if (!this.telemetryAirborne) {
         this.telemetryPos.set(0, 0, 0);
       }
@@ -1440,23 +1476,34 @@ export class DroneScene {
 
   _sync3dWasteMarkers(items) {
     if (!this.wasteMarkersGroup) return;
+    // Показываем тонкие технические уголки точек только при открытой «Карте» или в полёте,
+    // чтобы на главном экране вокруг дрона лежали чистые 3D-модели мусора без цветных мишеней.
+    const showPins = this.focusedHotspot === 'rk3576_core' || this.telemetryAirborne;
+    this.wasteMarkersGroup.visible = showPins;
     const maxCount = Math.min(items.length, 40);
     while (this._wasteMarkerPool.length < maxCount) {
-      const grp = new THREE.Group();
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.022, 0.028, 24),
-        new THREE.MeshBasicMaterial({ color: 0xe85d24, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+      const s = 0.042;
+      const b = 0.018;
+      const pts = [];
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          pts.push(sx * s, 0, sz * s, sx * (s - b), 0, sz * s);
+          pts.push(sx * s, 0, sz * s, sx * s, 0, sz * (s - b));
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const frame = new THREE.LineSegments(
+        geo,
+        new THREE.LineBasicMaterial({
+          color: 0xe05a1e,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        })
       );
-      ring.rotation.x = -Math.PI / 2;
-      const core = new THREE.Mesh(
-        new THREE.CircleGeometry(0.008, 16),
-        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
-      );
-      core.rotation.x = -Math.PI / 2;
-      core.position.y = 0.0005;
-      grp.add(ring, core);
-      this.wasteMarkersGroup.add(grp);
-      this._wasteMarkerPool.push(grp);
+      this.wasteMarkersGroup.add(frame);
+      this._wasteMarkerPool.push(frame);
     }
     for (let i = 0; i < this._wasteMarkerPool.length; i++) {
       const marker = this._wasteMarkerPool[i];
@@ -1464,8 +1511,12 @@ export class DroneScene {
         const it = items[i];
         const fwd = Number(it.fwd_m ?? it.y_m ?? 0) || 0;
         const right = Number(it.right_m ?? it.x_m ?? 0) || 0;
-        marker.visible = true;
-        marker.position.set(-right * 0.65, 0.0035, fwd * 0.65);
+        marker.visible = showPins;
+        marker.position.set(
+          clamp(-right * 0.88, -1.42, 1.42),
+          0.0046,
+          clamp(fwd * 0.88, -1.42, 1.42)
+        );
       } else {
         marker.visible = false;
       }
@@ -1598,12 +1649,8 @@ export class DroneScene {
     }
 
     if (this.padDecalTactical && this.padDecalCyclorama) {
-      const tacOp = (1.0 - b) * 0.95;
-      const cycOp = b * 0.93;
-      this.padDecalTactical.visible = tacOp > 0.005;
-      this.padDecalTactical.material.opacity = tacOp;
-      this.padDecalCyclorama.visible = cycOp > 0.005;
-      this.padDecalCyclorama.material.opacity = cycOp;
+      this.padDecalTactical.visible = false;
+      this.padDecalCyclorama.visible = false;
     }
 
     if (this.hemiLight) {
@@ -1751,9 +1798,9 @@ export class DroneScene {
     } else {
       // Post-landing interactive / live telemetry / magnetic cushion / exploded mode
       const preset = CAMERA_PRESETS[this.focusedHotspot || 'overview'];
-      const isOptHovered = this.focusedHotspot === 'cam_opt';
+      const isOptHovered = this.hoveredHotspot === 'cam_opt';
       const isOptFocused = this.focusedHotspot === 'cam_opt';
-      const hoverOptLift = isOptFocused ? (preset.lift || 0.168) : (isOptHovered ? 0.138 : (preset.lift || 0));
+      const hoverOptLift = isOptFocused ? (preset.lift || 0.155) : (isOptHovered ? 0.142 : (preset.lift || 0));
       const wantLift = (!this.telemetryAirborne && this.explodeProgress < 0.05) ? hoverOptLift : 0;
       const explodeLift = this.explodeProgress * 0.16;
       const targetLift = Math.max(wantLift, explodeLift);
@@ -1802,6 +1849,7 @@ export class DroneScene {
     // 3. Update 3D Camera Scanning FX (OV13B10 Frustum & OV9281/VI5300 Nadir Laser Cone + Grid)
     this._updateMainCameraLaserFrustum(dt);
     this._updateBellyOpticalScannerFX(dt);
+    this._updateScanEffect(dt);
 
     // Under-belly inspection fill light tracks drone & boosts during cam_opt hover/focus
     if (this.bellyLight) {
@@ -1868,6 +1916,56 @@ export class DroneScene {
         fps: this._currentFps,
       });
     }
+  }
+
+  /* Чистые оптические пирамиды сканирования для курсовой (cam_main) и нижней (cam_opt) камер */
+  _updateScanEffect(dt) {
+    const fx = this.scanEffect;
+    if (!fx || !this.droneModel || this.landingActive) {
+      if (fx) fx.setMode(null);
+      return;
+    }
+    const hovered = this.hoveredHotspot;
+    const focused = this.focusedHotspot;
+    let mode = null;
+    let intensity = 1.0;
+
+    if (hovered === 'cam_main') {
+      mode = 'main';
+      intensity = 1.0;
+    } else if (hovered === 'cam_opt') {
+      mode = 'opt';
+      intensity = 1.0;
+    } else if (focused === 'cam_main') {
+      mode = 'main';
+      intensity = 0.84;
+    } else if (focused === 'cam_opt') {
+      mode = 'opt';
+      intensity = 0.90;
+    } else if (this.telemetryAirborne) {
+      mode = 'main';
+      intensity = 0.62;
+    }
+
+    fx.setMode(mode);
+    fx.setIntensity(intensity);
+
+    const mainOrigin = this._scanMainOrigin || (this._scanMainOrigin = new THREE.Vector3());
+    const mainDir = this._scanMainDir || (this._scanMainDir = new THREE.Vector3(0, 0, 1));
+    const optOrigin = this._scanOptOrigin || (this._scanOptOrigin = new THREE.Vector3());
+
+    this.droneModel.getMainCameraWorldRay(mainOrigin, mainDir);
+    this.droneModel.getBellyOpticsWorldPos(optOrigin);
+
+    fx.update(
+      dt,
+      mainOrigin,
+      mainDir,
+      optOrigin,
+      this.droneRig.quaternion,
+      this.droneRig.rotation.y,
+      this.trash ? this.trash.items : null
+    );
   }
 
   _updateMainCameraLaserFrustum(dt) {

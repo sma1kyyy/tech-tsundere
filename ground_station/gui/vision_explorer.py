@@ -633,13 +633,13 @@ class VisionExplorer:
             )
             if res.get("ok") is False:
                 break
-            wait_end = time.monotonic() + (0.65 if getattr(self.bridge, "sim_enabled", False) else 1.25)
+            wait_end = time.monotonic() + (0.42 if getattr(self.bridge, "sim_enabled", False) else 1.25)
             while time.monotonic() < wait_end and not self._stop_ev.is_set():
-                time.sleep(0.22)
+                time.sleep(0.16 if getattr(self.bridge, "sim_enabled", False) else 0.22)
                 self._ingest_sensor_tick(blend_opt=False)
 
         self.turns_done += 1
-        time.sleep(0.35 if getattr(self.bridge, "sim_enabled", False) else 0.70)
+        time.sleep(0.22 if getattr(self.bridge, "sim_enabled", False) else 0.70)
         self.scanner.reset_filter()
         self._ingest_sensor_tick(blend_opt=True)
         return True
@@ -653,7 +653,7 @@ class VisionExplorer:
     def _run_ground_worker(self, cfg: Dict[str, Any]) -> None:
         took_off = False
         is_sim = bool(getattr(self.bridge, "sim_enabled", False))
-        step_wait_s = 0.85 if is_sim else 1.65
+        step_wait_s = 0.58 if is_sim else 1.65
 
         try:
             self.stage = "preflight"

@@ -96,6 +96,11 @@ const LED_PRESETS = [
 ];
 
 const CLASS_LABELS_RU = {
+  plastic: 'ПЛАСТИК',
+  metal: 'МЕТАЛЛ',
+  paper: 'БУМАГА',
+  other: 'ПРОЧЕЕ',
+  trash: 'МУСОР',
   bottle: 'ПЭТ БУТЫЛКА',
   cup: 'СТАКАН',
   backpack: 'ПАКЕТ / СУМКА',
@@ -103,6 +108,13 @@ const CLASS_LABELS_RU = {
   book: 'КАРТОН / КОРОБ',
   can: 'БАНКА',
   waste: 'ФРАКЦИЯ МУСОРА',
+};
+
+const FRACTION_COLORS_2D = {
+  plastic: { stroke: 'rgba(2, 132, 199, 0.94)', fill: 'rgba(2, 132, 199, 0.16)', dot: '#38bdf8' },
+  metal:   { stroke: 'rgba(217, 119, 6, 0.94)', fill: 'rgba(217, 119, 6, 0.16)', dot: '#f59e0b' },
+  paper:   { stroke: 'rgba(5, 150, 105, 0.94)', fill: 'rgba(5, 150, 105, 0.16)', dot: '#34d399' },
+  other:   { stroke: 'rgba(147, 51, 234, 0.94)', fill: 'rgba(147, 51, 234, 0.16)', dot: '#c084fc' },
 };
 
 // Persistent UI session preferences across window re-opens
@@ -119,6 +131,9 @@ const uiMemory = {
   lastGsdResult: null,
   activeLedId: 'orange',
   selectedSSID: '',
+  wifiPass: '',
+  sshPass: 'geoscan123',
+  showAllWifi: false,
   cachedRuns: [],
   selectedRunId: '',
   cachedRunPayloads: {},
@@ -150,6 +165,8 @@ export function iconSvg(name, size = 14) {
     download: '<path d="M8 2v8.5"/><path d="M4.5 7.5L8 11l3.5-3.5"/><path d="M2.5 13.8h11"/>',
     refresh: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><polyline points="13.8,2 13.8,5.2 10.6,5.2"/>',
     trash: '<path d="M3 4.5h10"/><path d="M6 4.5V2.8h4v1.7"/><path d="M4.2 4.5l.6 9.5h6.4l.6-9.5"/>',
+    eye: '<path d="M1.5 8s2.5-4.2 6.5-4.2S14.5 8 14.5 8s-2.5 4.2-6.5 4.2S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
+    eyeOff: '<path d="M2 2l12 12"/><path d="M6.2 4.1A6.8 6.8 0 0 1 8 3.8c4 0 6.5 4.2 6.5 4.2a11.7 11.7 0 0 1-2.2 2.6"/><path d="M9.8 11.9A6.8 6.8 0 0 1 8 12.2c-4 0-6.5-4.2-6.5-4.2a11.7 11.7 0 0 1 2.5-2.8"/>',
   };
   const body = paths[name] || paths.reticle;
   return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">${body}</svg>`;
@@ -393,21 +410,27 @@ function createPowerLinkSpec({ sceneController } = {}) {
       <div class="hp-section">
         <div class="hp-sec-head">
           <span class="hp-sec-tag">01.C // РАДАР СЕТЕЙ WI-FI (PMINI2-*) &amp; SSH</span>
-          <button type="button" class="hp-btn hp-btn-xs" data-act="scan-wifi">
-            ${iconSvg('wifi')} <span>СКАНИРОВАТЬ</span>
-          </button>
+          <div class="hp-btn-row-inline">
+            <button type="button" class="hp-btn hp-btn-xs" data-act="toggle-all-wifi" data-bind="wifi-filter-btn">Все сети</button>
+            <button type="button" class="hp-btn hp-btn-xs" data-act="scan-wifi">
+              ${iconSvg('wifi')} <span>СКАНИРОВАТЬ</span>
+            </button>
+          </div>
         </div>
         <div class="hp-net-list" data-role="wifi-list">
-          <div class="hp-empty mono">НАЖМИТЕ «СКАНИРОВАТЬ» ДЛЯ ПОИСКА PMINI2-*</div>
+          <div class="hp-empty mono">Поиск сетей дрона...</div>
         </div>
         <div class="hp-form-grid">
           <label class="hp-field">
             <span>SSID ДРОНА</span>
-            <input type="text" class="hp-input mono" data-input="wifi-ssid" placeholder="PMINI2-XXXX" autocomplete="off">
+            <input type="text" class="hp-input mono" data-input="wifi-ssid" value="${esc(uiMemory.selectedSSID)}" placeholder="PMINI2-XXXX или mini2-..." autocomplete="off">
           </label>
           <label class="hp-field">
             <span>ПАРОЛЬ WI-FI</span>
-            <input type="password" class="hp-input mono" data-input="wifi-pass" value="geoscan123" autocomplete="off">
+            <div class="hp-pw-wrap">
+              <input type="password" class="hp-input mono" data-input="wifi-pass" value="${esc(uiMemory.wifiPass)}" placeholder="Пусто = из Mac, или пароль с QR" autocomplete="off">
+              <button type="button" class="hp-pw-toggle" data-toggle-pw="wifi-pass" aria-label="Показать пароль Wi-Fi" title="Показать или скрыть пароль">${iconSvg('eye', 14)}</button>
+            </div>
           </label>
           <label class="hp-field">
             <span>ХОСТ БОРТА</span>
@@ -415,11 +438,14 @@ function createPowerLinkSpec({ sceneController } = {}) {
           </label>
           <label class="hp-field">
             <span>SSH ПАРОЛЬ</span>
-            <input type="password" class="hp-input mono" data-input="ssh-pass" value="geoscan123" autocomplete="off">
+            <div class="hp-pw-wrap">
+              <input type="password" class="hp-input mono" data-input="ssh-pass" value="${esc(uiMemory.sshPass)}" autocomplete="off">
+              <button type="button" class="hp-pw-toggle" data-toggle-pw="ssh-pass" aria-label="Показать SSH пароль" title="Показать или скрыть пароль">${iconSvg('eye', 14)}</button>
+            </div>
           </label>
         </div>
         <div class="hp-btn-row">
-          <button type="button" class="hp-btn" data-act="connect-wifi">${iconSvg('wifi')} <span>WI-FI СЕТЬ</span></button>
+          <button type="button" class="hp-btn hp-btn-accent" data-act="connect-wifi">${iconSvg('wifi')} <span>WI-FI СЕТЬ</span></button>
           <button type="button" class="hp-btn" data-act="connect-ssh">${iconSvg('link')} <span>SSH АГЕНТ</span></button>
           <button type="button" class="hp-btn hp-btn-cyan" data-act="quick-reconnect">${iconSvg('refresh')} <span>РЕКОННЕКТ 1-КЛИК</span></button>
         </div>
@@ -454,36 +480,60 @@ function createPowerLinkSpec({ sceneController } = {}) {
     </div>
   `;
 
+  function isDroneNetwork(n) {
+    return Boolean(n?.is_drone) || /PMINI2|MINI2|GEOSCAN|PIONEER/i.test(String(n?.ssid || n?.name || ''));
+  }
+
   function renderWifiList(root, networks, currentSsid) {
     const box = root.querySelector('[data-role="wifi-list"]');
     if (!box) return;
-    const sig = JSON.stringify([currentSsid, networks.map((n) => [n.ssid || n.name, n.rssi ?? n.signal])]);
+    const droneCount = networks.filter((n) => isDroneNetwork(n)).length;
+    const filterBtn = root.querySelector('[data-bind="wifi-filter-btn"]');
+    if (filterBtn) {
+      filterBtn.textContent = uiMemory.showAllWifi
+        ? `Только дроны (${droneCount})`
+        : `Все сети (${networks.length})`;
+      filterBtn.classList.toggle('is-active', uiMemory.showAllWifi);
+    }
+
+    const sig = JSON.stringify([
+      currentSsid,
+      uiMemory.selectedSSID,
+      uiMemory.showAllWifi,
+      networks.map((n) => [n.ssid || n.name, n.rssi ?? n.signal, Boolean(n.is_drone)]),
+    ]);
     if (sig === lastNetsSig) return;
     lastNetsSig = sig;
-    const droneNetworks = networks.filter((n) => /PMINI2|GEOSCAN|PIONEER/i.test(n.ssid || n.name || ''));
-    if (!droneNetworks.length) {
-      box.innerHTML = '<div class="hp-empty">Дрон не найден. Можно ввести имя сети вручную.</div>';
+
+    const visibleNets = uiMemory.showAllWifi
+      ? networks
+      : networks.filter((n) => isDroneNetwork(n));
+    if (!visibleNets.length) {
+      box.innerHTML = networks.length
+        ? `<div class="hp-empty">Дроны в эфире не найдены (всего сетей: ${networks.length}). Нажмите «Все сети» или введите SSID вручную.</div>`
+        : '<div class="hp-empty">Сети не найдены. Нажмите «Найти сеть» или введите SSID вручную.</div>';
       return;
     }
-    const sorted = [...droneNetworks].sort((a, b) => {
-      const da = /PMINI2|GEOSCAN|PIONEER/i.test(a.ssid || a.name || '') ? 1 : 0;
-      const db = /PMINI2|GEOSCAN|PIONEER/i.test(b.ssid || b.name || '') ? 1 : 0;
+    const sorted = [...visibleNets].sort((a, b) => {
+      const da = isDroneNetwork(a) ? 1 : 0;
+      const db = isDroneNetwork(b) ? 1 : 0;
       if (da !== db) return db - da;
       return Number(b.rssi ?? b.signal ?? -99) - Number(a.rssi ?? a.signal ?? -99);
     });
-    box.innerHTML = sorted.slice(0, 12).map((n) => {
+    box.innerHTML = sorted.slice(0, 18).map((n) => {
       const ssid = String(n.ssid || n.name || '').trim();
       const rssi = Number(n.rssi ?? n.signal);
       const rssiTxt = Number.isFinite(rssi) ? `${rssi} dBm` : '— dBm';
-      const isDrone = /PMINI2|GEOSCAN|PIONEER/i.test(ssid);
+      const isDrone = isDroneNetwork(n);
       const isConnected = Boolean(currentSsid && ssid === currentSsid);
+      const isSelected = Boolean(uiMemory.selectedSSID && ssid === uiMemory.selectedSSID);
       const pct = Number.isFinite(rssi) ? Math.max(8, Math.min(100, Math.round(((rssi + 95) / 55) * 100))) : 45;
       return `
-        <button type="button" class="hp-net-item ${isDrone ? 'is-drone' : ''} ${isConnected ? 'is-current' : ''}" data-pick-ssid="${esc(ssid)}">
+        <button type="button" class="hp-net-item ${isDrone ? 'is-drone' : ''} ${isConnected ? 'is-current' : ''} ${isSelected ? 'is-selected' : ''}" data-pick-ssid="${esc(ssid)}">
           <span class="hp-net-main">
             <span class="hp-net-ssid mono">${esc(ssid || '<HIDDEN>')}</span>
-            ${isDrone ? '<span class="hp-mini-tag tag-orange">UAV</span>' : ''}
-            ${isConnected ? '<span class="hp-mini-tag tag-ok">ACTIVE</span>' : ''}
+            ${isDrone ? '<span class="hp-mini-tag tag-orange">ДРОН</span>' : ''}
+            ${isConnected ? '<span class="hp-mini-tag tag-ok">АКТИВНА</span>' : ''}
           </span>
           <span class="hp-net-meta">
             <span class="hp-rssi-bar"><i style="width:${pct}%"></i></span>
@@ -579,7 +629,7 @@ function createPowerLinkSpec({ sceneController } = {}) {
 
     const ssidInput = root.querySelector('[data-input="wifi-ssid"]');
     if (ssidInput && document.activeElement !== ssidInput && !ssidInput.value && (uiMemory.selectedSSID || wifi?.ssid)) {
-      ssidInput.value = uiMemory.selectedSSID || (/PMINI2/i.test(wifi?.ssid || '') ? wifi.ssid : '');
+      ssidInput.value = uiMemory.selectedSSID || (/PMINI2|MINI2|PIONEER|GEOSCAN/i.test(wifi?.ssid || '') ? wifi.ssid : '');
     }
 
     const relayRunning = Boolean(relay?.enabled || relay?.running);
@@ -627,13 +677,36 @@ function createPowerLinkSpec({ sceneController } = {}) {
         });
       }
 
+      const wifiPassInp = root.querySelector('[data-input="wifi-pass"]');
+      wifiPassInp?.addEventListener('input', () => { uiMemory.wifiPass = wifiPassInp.value; });
+      const sshPassInp = root.querySelector('[data-input="ssh-pass"]');
+      sshPassInp?.addEventListener('input', () => { uiMemory.sshPass = sshPassInp.value; });
+      const ssidInp = root.querySelector('[data-input="wifi-ssid"]');
+      ssidInp?.addEventListener('input', () => { uiMemory.selectedSSID = ssidInp.value.trim(); });
+
       root.addEventListener('click', async (e) => {
+        const pwToggle = e.target.closest('[data-toggle-pw]');
+        if (pwToggle) {
+          const targetName = pwToggle.getAttribute('data-toggle-pw');
+          const inp = root.querySelector(`[data-input="${targetName}"]`);
+          if (inp) {
+            const reveal = inp.type === 'password';
+            inp.type = reveal ? 'text' : 'password';
+            pwToggle.classList.toggle('is-shown', reveal);
+            pwToggle.innerHTML = iconSvg(reveal ? 'eyeOff' : 'eye', 14);
+            pwToggle.setAttribute('aria-label', reveal ? 'Скрыть пароль' : 'Показать пароль');
+            inp.focus();
+          }
+          return;
+        }
+
         const ssidBtn = e.target.closest('[data-pick-ssid]');
         if (ssidBtn) {
           const picked = ssidBtn.getAttribute('data-pick-ssid') || '';
           uiMemory.selectedSSID = picked;
           const inp = root.querySelector('[data-input="wifi-ssid"]');
           if (inp) inp.value = picked;
+          renderWifiList(root, getWifiNetworks(store.state), getWifiInfo(store.state)?.ssid || '');
           notify(`Выбрана сеть ${picked}`, 'info');
           return;
         }
@@ -678,40 +751,57 @@ function createPowerLinkSpec({ sceneController } = {}) {
           } finally {
             actBtn.disabled = false;
           }
+        } else if (act === 'toggle-all-wifi') {
+          uiMemory.showAllWifi = !uiMemory.showAllWifi;
+          lastNetsSig = '';
+          renderWifiList(root, getWifiNetworks(store.state), getWifiInfo(store.state)?.ssid || '');
         } else if (act === 'scan-wifi') {
+          const prevLabel = actBtn.textContent;
           actBtn.disabled = true;
+          actBtn.textContent = 'Сканирую...';
           try {
             const res = await Api.scanWifi?.(true);
-            if (res?.networks && store?.patch) {
-              store.patch({ wifiNetworks: res.networks });
+            const nets = Array.isArray(res?.networks) ? res.networks : [];
+            if (store?.patch) {
+              store.patch({ wifiNetworks: nets });
             }
-            store?.refreshWifi?.(true);
+            const dCnt = nets.filter((n) => isDroneNetwork(n)).length;
+            notify(`Найдено сетей: ${nets.length} (дронов: ${dCnt})`, dCnt > 0 ? 'ok' : 'info');
+            store?.refreshWifi?.(false);
           } finally {
             actBtn.disabled = false;
+            actBtn.textContent = prevLabel;
           }
         } else if (act === 'connect-wifi') {
           const ssid = root.querySelector('[data-input="wifi-ssid"]')?.value.trim() || '';
           const password = root.querySelector('[data-input="wifi-pass"]')?.value || '';
           if (!ssid) {
-            notify('Укажите или выберите SSID сети БПЛА', 'warn');
+            notify('Выберите сеть из списка или введите SSID вручную', 'warn');
             return;
           }
+          const prevLabel = actBtn.textContent;
           actBtn.disabled = true;
+          actBtn.textContent = 'Подключаю...';
           try {
             const res = await invokeApi('connectWifi', [ssid, password], { ssid, password });
             if (res?.ok !== false) {
-              notify(`Подключено к Wi-Fi ${ssid}`, 'ok');
-              store?.refreshWifi?.(true);
+              const tail = res?.drone_reachable ? ' · дрон 10.42.0.1 отвечает' : (res?.note ? ` · ${res.note}` : '');
+              notify(`Wi-Fi «${ssid}» подключён${tail}`, 'ok');
+              await store?.refreshWifi?.(false);
+              await store?.refreshState?.();
             } else {
               notify(res?.error || 'Ошибка подключения Wi-Fi', 'error');
             }
           } finally {
             actBtn.disabled = false;
+            actBtn.textContent = prevLabel;
           }
         } else if (act === 'connect-ssh') {
           const host = root.querySelector('[data-input="drone-host"]')?.value.trim() || '10.42.0.1';
           const sshPass = root.querySelector('[data-input="ssh-pass"]')?.value || 'geoscan123';
+          const prevLabel = actBtn.textContent;
           actBtn.disabled = true;
+          actBtn.textContent = 'Подключаю борт...';
           try {
             const res = await invokeApi(
               'connectDrone',
@@ -720,18 +810,22 @@ function createPowerLinkSpec({ sceneController } = {}) {
             );
             if (res?.ok) {
               Api.refreshAllStreams?.();
+              await store?.refreshState?.();
               notify(`Бортовой агент ${host}:8866 активен`, 'ok');
             } else {
               notify(res?.error || 'Борт не ответил по SSH', 'error');
             }
           } finally {
             actBtn.disabled = false;
+            actBtn.textContent = prevLabel;
           }
         } else if (act === 'quick-reconnect') {
           const ssid = root.querySelector('[data-input="wifi-ssid"]')?.value.trim() || '';
-          const wifiPass = root.querySelector('[data-input="wifi-pass"]')?.value || 'geoscan123';
+          const wifiPass = root.querySelector('[data-input="wifi-pass"]')?.value || '';
           const sshPass = root.querySelector('[data-input="ssh-pass"]')?.value || 'geoscan123';
+          const prevLabel = actBtn.textContent;
           actBtn.disabled = true;
+          actBtn.textContent = 'Переподключаю...';
           try {
             const res = await invokeApi(
               'quickReconnect',
@@ -740,12 +834,14 @@ function createPowerLinkSpec({ sceneController } = {}) {
             );
             if (res?.ok) {
               Api.refreshAllStreams?.();
-              notify('Быстрый реконнект выполнен', 'ok');
+              await store?.refreshState?.();
+              notify('Борт переподключён', 'ok');
             } else {
               notify(res?.error || 'Реконнект не удался', 'error');
             }
           } finally {
             actBtn.disabled = false;
+            actBtn.textContent = prevLabel;
           }
         } else if (act === 'toggle-relay') {
           const relay = getRelay(store.state);
@@ -844,6 +940,24 @@ function createCamMainSpec({ sceneController } = {}) {
         </div>
       </div>
 
+      <div class="hp-yolo-bar">
+        <div class="hp-seg-group" data-role="cam-replay-source">
+          <button type="button" class="hp-seg" data-replay-src="none">3D-Стенд</button>
+          <button type="button" class="hp-seg" data-replay-src="team_nadir">Полёт команды</button>
+          <button type="button" class="hp-seg" data-replay-src="team_wide">Видео арены</button>
+          <button type="button" class="hp-seg" data-replay-src="dataset_gallery">Фото датасета</button>
+        </div>
+      </div>
+
+      <div class="hp-yolo-bar">
+        <div class="hp-seg-group" data-role="cam-yolo-mode">
+          <button type="button" class="hp-seg" data-yolo-preset="team_4class">4 фракции</button>
+          <button type="button" class="hp-seg" data-yolo-preset="trash_int8">Мусор INT8</button>
+          <button type="button" class="hp-seg" data-yolo-preset="off">Выкл</button>
+        </div>
+        <span class="hp-yolo-bar-info" data-bind="cam-yolo-info">YOLO: —</span>
+      </div>
+
       <div class="hp-section">
         <div class="hp-sec-head">
           <span class="hp-sec-tag">02.A // СЕРВОПОДВЕС OV13B10 (-80° .. +30°)</span>
@@ -924,7 +1038,31 @@ function createCamMainSpec({ sceneController } = {}) {
     setText(root, '[data-bind="sub-opt-fps"]', `${fmtNum(optFps, 1)} FPS`);
 
     const detsMain = Array.isArray(vision?.detections_main) ? vision.detections_main.length : 0;
-    setText(root, '[data-bind="main-dets"]', `YOLO26: ${detsMain} ОБЪЕКТОВ`);
+    const detsOpt = Array.isArray(vision?.detections_opt) ? vision.detections_opt.length : 0;
+    setText(root, '[data-bind="main-dets"]', `YOLO: ${detsMain} в кадре (OPT: ${detsOpt})`);
+
+    const yOn = vision?.yolo_enabled !== false;
+    const wStr = String(vision?.yolo_weights || '');
+    const activePreset = !yOn
+      ? 'off'
+      : (/team_best_4class/i.test(wStr) ? 'team_4class' : (/best_int8/i.test(wStr) ? 'trash_int8' : 'team_4class'));
+    root.querySelectorAll('[data-yolo-preset]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-yolo-preset') === activePreset);
+    });
+    const activeReplay = String(vision?.replay_source || 'none');
+    root.querySelectorAll('[data-replay-src]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-replay-src') === activeReplay);
+    });
+    const yMs = Math.round(Number(vision?.yolo_ms || 0));
+    const yNames = [...(vision?.detections_main || []), ...(vision?.detections_opt || [])]
+      .slice(0, 3)
+      .map((d) => `${CLASS_LABELS_RU[String(d.class || '').toLowerCase()] || d.class} ${Math.round((d.conf || 0) * 100)}%`)
+      .join(', ');
+    setText(
+      root,
+      '[data-bind="cam-yolo-info"]',
+      yOn ? (yNames || `Активно · ${yMs > 0 ? `${yMs} мс` : 'поиск...'}`) : 'Детекция выключена'
+    );
 
     const netM = drone?.net_ahead_m ?? fg?.net_ahead_m;
     setText(root, '[data-bind="net-dist"]', Number.isFinite(Number(netM)) ? `СЕТКА: ${fmtNum(netM, 2)} М` : 'СЕТКА: — М');
@@ -991,6 +1129,61 @@ function createCamMainSpec({ sceneController } = {}) {
       }
 
       root.addEventListener('click', async (e) => {
+        const repBtn = e.target.closest('[data-replay-src]');
+        if (repBtn) {
+          const src = repBtn.getAttribute('data-replay-src') || 'none';
+          const res = await Api.configureReplay?.(src);
+          Api.refreshAllStreams?.();
+          await store?.refreshState?.();
+          if (res?.ok !== false) {
+            const labels = {
+              none: 'Интерактивный 3D-стенд с текстурой арены',
+              team_nadir: 'Реальный видеопролёт команды над клеткой',
+              team_wide: 'Видео арены команды (YOLO 4 фракции)',
+              dataset_gallery: `Фото датасета ${(res?.gallery_index ?? 0) + 1}/${res?.gallery_count || 8} (нажмите ещё раз для следующего)`,
+            };
+            notify(labels[src] || 'Источник видео переключён', 'ok');
+          }
+          return;
+        }
+        const yoloBtn = e.target.closest('[data-yolo-preset]');
+        if (yoloBtn) {
+          const preset = yoloBtn.getAttribute('data-yolo-preset');
+          let payload;
+          if (preset === 'off') {
+            payload = { enabled: false };
+          } else if (preset === 'team_4class') {
+            payload = {
+              enabled: true,
+              weights: 'AICode/team_best_4class_openvino_model',
+              device: 'openvino:cpu',
+              conf: 0.26,
+              trash_only: false,
+              camera_target: 'both',
+              target: 'both',
+            };
+          } else {
+            payload = {
+              enabled: true,
+              weights: 'AICode/best_int8_openvino_model',
+              device: 'openvino:cpu',
+              conf: 0.28,
+              trash_only: false,
+              camera_target: 'both',
+              target: 'both',
+            };
+          }
+          const res = await invokeApi('configureVision', [payload], payload);
+          await store?.refreshState?.();
+          if (res?.ok !== false) {
+            notify(
+              preset === 'off' ? 'Распознавание в трансляции выключено'
+                : (preset === 'team_4class' ? 'YOLO команды (4 фракции: пластик, металл, бумага, прочее) активна' : 'YOLO INT8 (мусор) активна в трансляции'),
+              'ok'
+            );
+          }
+          return;
+        }
         const viewBtn = e.target.closest('[data-view]');
         if (viewBtn) {
           applyViewMode(root, viewBtn.getAttribute('data-view') || 'single');
@@ -1659,9 +1852,15 @@ function createMotorsFrontSpec() {
     const blockers = Array.isArray(pf?.blockers) ? pf.blockers : [];
     const pfEl = root.querySelector('[data-bind="pf-reason"]');
     if (pfEl) {
+      const teleBits = [];
+      if (drone?.battery_v != null) teleBits.push(`${fmtNum(drone.battery_v, 2)} В`);
+      if (drone?.nav_status) teleBits.push(`${drone.nav_system || 'OPT'}: ${drone.nav_status}`);
+      if (drone?.camera_fps != null) teleBits.push(`MAIN ${fmtNum(drone.camera_fps, 0)} / OPT ${fmtNum(drone.opt_camera_fps ?? 0, 0)} FPS`);
+      if (drone?.yaw_deg != null && drone?.fly_state === 'IN_SKY') teleBits.push(`курс ${fmtNum(drone.yaw_deg, 0, true)}°`);
+      const teleStr = teleBits.length ? ` · ${teleBits.join(' · ')}` : '';
       pfEl.textContent = pf?.ready_to_fly
-        ? (getSimEnabled(st) ? 'Демо готово' : 'Готов к полёту')
-        : (blockers[0] || 'Ожидание дрона');
+        ? `${getSimEnabled(st) ? 'Демо готово' : 'Готов к полёту'}${teleStr}`
+        : `${blockers[0] || 'Ожидание дрона'}${teleStr}`;
       setTone(pfEl, pf?.ready_to_fly ? 'tone-ok' : 'tone-warn');
     }
 
@@ -1855,6 +2054,7 @@ function createMotorsFrontSpec() {
 
         const nudgeBtn = e.target.closest('[data-nudge]');
         if (nudgeBtn) {
+          nudgeBtn.blur();
           const [fwd, right, up, yaw] = nudgeBtn.getAttribute('data-nudge').split(',').map(Number);
           const res = await invokeApi(
             'nudge',
@@ -1862,11 +2062,13 @@ function createMotorsFrontSpec() {
             { fwd_m: fwd, right_m: right, up_m: up, yaw_deg: yaw }
           );
           if (res?.ok === false) notify(res.error || 'Шаг отклонён (выполните взлёт)', 'warn');
+          await store?.refreshState?.();
           return;
         }
 
         const actBtn = e.target.closest('[data-act]');
         if (!actBtn) return;
+        actBtn.blur();
         const act = actBtn.getAttribute('data-act');
 
         if (act === 'toggle-pick-h') {
@@ -2356,7 +2558,22 @@ function createRk3576CoreSpec() {
   let mapCanvas = null;
   let orthoImage = null;
   let orthoImageUrl = '';
+  let liveMosaicImage = null;
+  let liveMosaicSeq = -1;
   let lastCardsSig = '';
+  let autoLoadStarted = false;
+
+  async function loadRunDetail(root, runId) {
+    if (!runId) return null;
+    uiMemory.selectedRunId = runId;
+    const data = await Api.getRun?.(runId);
+    if (data?.run) {
+      uiMemory.cachedRunPayloads[data.run] = data;
+      store?.patch?.({ selectedRunId: data.run, selectedRunDetail: data, selectedRunData: data });
+      return data;
+    }
+    return null;
+  }
 
   function resolveExportUrl(prop, fallback) {
     const v = Api?.[prop];
@@ -2370,24 +2587,29 @@ function createRk3576CoreSpec() {
       <div class="hp-toolbar">
         <div class="hp-seg-group">
           <button type="button" class="hp-seg ${!uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="live">Сейчас</button>
-          <button type="button" class="hp-seg ${uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="archive">Архив</button>
+          <button type="button" class="hp-seg ${uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="archive">Сшитый снимок</button>
         </div>
         <span class="mono hp-cyan-val" data-bind="map-count-badge">Находок: 0</span>
       </div>
 
       <div class="hp-orthomap-stage">
-        <canvas class="hp-orthomap-canvas" data-role="waste-map" width="320" height="320"></canvas>
+        <canvas class="hp-orthomap-canvas" data-role="waste-map" width="420" height="420"></canvas>
       </div>
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">06.A // ПАКЕТНАЯ СШИВКА МОЗАИКИ &amp; ЭКСПОРТ ГИС</span>
-          <span class="mono hp-muted" data-bind="ortho-status">SIFT + RANSAC</span>
+          <span class="hp-sec-tag">06.A // ВЫЛЕТ, СШИВКА И ЭКСПОРТ КАРТЫ</span>
+          <span class="mono hp-muted" data-bind="ortho-status">Снимки</span>
         </div>
-        <div class="hp-inline-form">
+        <div class="hp-inline-form" data-role="run-picker-bar">
           <select class="hp-select mono" data-input="batch-run"></select>
-          <button type="button" class="hp-btn hp-btn-xs" data-act="stitch-run">${iconSvg('layers', 12)} <span>СШИТЬ МОЗАИКУ (SIFT+RANSAC)</span></button>
-          <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-act="detect-run">${iconSvg('cpu', 12)} <span>ДЕТЕКЦИЯ YOLO26</span></button>
+          <a class="hp-btn hp-btn-xs" data-role="open-survey-map" href="/map" target="_blank" rel="noopener">
+            ${iconSvg('layers', 12)} <span>Веб-карта</span>
+          </a>
+        </div>
+        <div class="hp-inline-form hp-mt-xs" data-role="batch-tools">
+          <button type="button" class="hp-btn hp-btn-xs" data-act="stitch-run">${iconSvg('layers', 12)} <span>СШИТЬ МОЗАИКУ</span></button>
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-act="detect-run">${iconSvg('cpu', 12)} <span>ДЕТЕКЦИЯ YOLO</span></button>
         </div>
         <div class="hp-btn-row hp-mt-xs">
           <a class="hp-btn hp-btn-xs mono" data-role="geojson-link" href="${esc(resolveExportUrl('exportGeoJsonUrl', '/api/vision/export.geojson'))}" download="tsundere_live_map.geojson">
@@ -2455,8 +2677,25 @@ function createRk3576CoreSpec() {
     return live;
   }
 
-  function ensureOrthoTexture(detail, onReady) {
-    const url = detail?.images?.annotated_map || detail?.images?.mosaic || '';
+  function ensureOrthoTexture(detail, st, onReady) {
+    // 1. В режиме «Сейчас» подгружаем живой сшитый снимок, если дрон уже снял кадры пола
+    const vision = getVision(st);
+    const liveFrames = Number(vision?.live_mosaic_frames || 0);
+    if (!uiMemory.showArchiveMap && vision?.has_live_mosaic && liveFrames > 0) {
+      if (liveFrames !== liveMosaicSeq) {
+        liveMosaicSeq = liveFrames;
+        const img = new Image();
+        img.onload = () => {
+          liveMosaicImage = img;
+          onReady?.();
+        };
+        img.src = `/api/vision/live_mosaic.jpg?f=${liveFrames}&t=${Date.now()}`;
+      }
+      return;
+    }
+
+    // 2. Для сшитого снимка предпочитаем чистый mosaic.jpg (маркеры рисуем сверху интерактивно!)
+    const url = detail?.images?.mosaic || detail?.images?.floor_mosaic || detail?.images?.annotated_map || '';
     if (!url) {
       orthoImage = null;
       orthoImageUrl = '';
@@ -2480,7 +2719,7 @@ function createRk3576CoreSpec() {
   function drawWasteMap(canvas, st, items) {
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const S = 320;
+    const S = 420;
     if (canvas.width !== S * dpr) {
       canvas.width = S * dpr;
       canvas.height = S * dpr;
@@ -2489,7 +2728,7 @@ function createRk3576CoreSpec() {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    const pad = 22;
+    const pad = 18;
     const span = S - pad * 2;
     const toPx = (xRight, yFwd) => [
       pad + ((xRight + 1.5) / 3.0) * span,
@@ -2499,17 +2738,20 @@ function createRk3576CoreSpec() {
     ctx.fillStyle = '#d9d6cf';
     ctx.fillRect(0, 0, S, S);
 
-    // Draw stitched orthophoto overlay inside cage bounds if loaded
-    if (orthoImage && orthoImage.complete && orthoImage.naturalWidth > 0) {
+    // Draw real stitched floor orthophoto at full clarity (live mosaic in flight, or archive orthophoto)
+    const activeImg = (!uiMemory.showArchiveMap && liveMosaicImage && liveMosaicImage.complete && liveMosaicImage.naturalWidth > 0)
+      ? liveMosaicImage
+      : (orthoImage && orthoImage.complete && orthoImage.naturalWidth > 0 ? orthoImage : null);
+    if (activeImg) {
       ctx.save();
-      ctx.globalAlpha = 0.72;
-      ctx.drawImage(orthoImage, pad, pad, span, span);
+      ctx.globalAlpha = 0.96;
+      ctx.drawImage(activeImg, pad, pad, span, span);
       ctx.restore();
     }
 
     // Precision 0.5m tactical grid
     for (let g = -1.5; g <= 1.501; g += 0.5) {
-      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(48, 47, 43, 0.22)' : 'rgba(48, 47, 43, 0.09)';
+      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(255, 255, 255, 0.34)' : 'rgba(255, 255, 255, 0.16)';
       ctx.lineWidth = 1;
       const [x0, y0] = toPx(g, -1.5);
       const [x1, y1] = toPx(g, 1.5);
@@ -2520,52 +2762,74 @@ function createRk3576CoreSpec() {
     }
 
     // Outer 3.0 x 3.0 m boundary
-    ctx.strokeStyle = 'rgba(48, 47, 43, 0.48)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(48, 46, 42, 0.55)';
+    ctx.lineWidth = 1.5;
     ctx.strokeRect(pad, pad, span, span);
 
-    // Spatial NMS radius scale (0.28 m in pixels)
-    const nmsPx = (0.28 / 3.0) * span;
+    // Spatial NMS radius scale (0.24 m in pixels)
+    const nmsPx = (0.22 / 3.0) * span;
 
     items.forEach((it, idx) => {
       const x = Number(it.x_m ?? it.right_m ?? 0);
       const y = Number(it.y_m ?? it.fwd_m ?? 0);
       const [px, py] = toPx(x, y);
       const isHi = idx === uiMemory.highlightedDetectionIdx;
+      const clsKey = String(it.class || it.class_name || 'trash').toLowerCase();
+      const fc = FRACTION_COLORS_2D[clsKey] || {
+        stroke: 'rgba(232, 93, 36, 0.92)',
+        fill: 'rgba(232, 93, 36, 0.12)',
+        dot: '#ffd000',
+      };
 
-      // Spatial NMS 0.28m radius ring
-      ctx.strokeStyle = isHi ? '#24231f' : 'rgba(88, 82, 70, 0.48)';
-      ctx.fillStyle = isHi ? 'rgba(36, 35, 31, 0.16)' : 'rgba(88, 82, 70, 0.10)';
-      ctx.lineWidth = isHi ? 1.5 : 1;
+      ctx.strokeStyle = isHi ? '#ff5a1f' : fc.stroke;
+      ctx.fillStyle = isHi ? 'rgba(255, 90, 31, 0.28)' : fc.fill;
+      ctx.lineWidth = isHi ? 2.2 : 1.5;
       ctx.beginPath();
-      ctx.arc(px, py, nmsPx, 0, Math.PI * 2);
+      ctx.arc(px, py, nmsPx * 0.72, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      // Pin marker
-      ctx.fillStyle = isHi ? '#24231f' : '#625d52';
-      ctx.fillRect(px - 3.5, py - 3.5, 7, 7);
+      ctx.fillStyle = isHi ? '#ffffff' : fc.dot;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+      ctx.fill();
 
-      // Label tag
-      const cls = String(it.class || it.class_name || 'waste').toUpperCase();
-      ctx.fillStyle = '#38362f';
-      ctx.font = '600 8.5px "IBM Plex Mono", monospace';
+      const cls = (CLASS_LABELS_RU[clsKey] || clsKey.toUpperCase());
+      const confPct = Math.round(Number(it.conf ?? it.confidence ?? 0) * 100);
+      const lbl = `#${String(idx + 1).padStart(2, '0')} ${cls} ${confPct}%`;
+      ctx.font = '600 10px "IBM Plex Mono", monospace';
+      const tw = ctx.measureText(lbl).width;
+      const lx = Math.min(S - pad - tw - 8, Math.max(pad + 2, px + 7));
+      const ly = Math.max(pad + 14, py - 8);
+      ctx.fillStyle = 'rgba(22, 24, 28, 0.84)';
+      ctx.fillRect(lx - 3, ly - 10, tw + 6, 13);
+      ctx.fillStyle = '#f6f5f0';
       ctx.textAlign = 'left';
-      ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${cls}`, px + 6, py - 4);
+      ctx.fillText(lbl, lx, ly);
     });
 
-    // Live drone overlay
+    // Live drone overlay with yaw heading arrow
     const drone = getDrone(st);
     if (!uiMemory.showArchiveMap && drone?.nose_position) {
       const df = Number(drone.nose_position[0] || 0);
       const dr = Number(drone.nose_position[1] || 0);
+      const yawRad = (Number(drone.yaw_deg || 0) * Math.PI) / 180;
       const [dx, dy] = toPx(dr, df);
-      ctx.strokeStyle = '#24231f';
-      ctx.lineWidth = 1.25;
+      ctx.save();
+      ctx.translate(dx, dy);
+      ctx.rotate(-yawRad);
+      ctx.fillStyle = '#22c55e';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(dx - 6, dy); ctx.lineTo(dx + 6, dy);
-      ctx.moveTo(dx, dy - 6); ctx.lineTo(dx, dy + 6);
+      ctx.moveTo(0, -10);
+      ctx.lineTo(7, 7);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(-7, 7);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
+      ctx.restore();
     }
 
     ctx.restore();
@@ -2627,7 +2891,7 @@ function createRk3576CoreSpec() {
     const runOpts = [
       ...runs.map((r) => {
         const name = r.run || r.name || String(r);
-        const tag = r.has_mosaic ? ' [MOSAIC]' : '';
+        const tag = r.has_mosaic ? ` [СШИТ · ${r.items_count ?? 0}]` : '';
         return { value: name, label: `${name}${tag}` };
       }),
       { value: 'DEMO_PREVIEW', label: 'Пример карты' },
@@ -2636,8 +2900,15 @@ function createRk3576CoreSpec() {
     const activeRun = uiMemory.selectedRunId || runOpts[0]?.value || 'DEMO_PREVIEW';
     syncSelectOptions(runSel, runOpts, activeRun);
 
+    const mapLink = root.querySelector('[data-role="open-survey-map"]');
+    if (mapLink) {
+      mapLink.href = activeRun && activeRun !== 'DEMO_PREVIEW'
+        ? `/map?run=${encodeURIComponent(activeRun)}`
+        : '/map';
+    }
+
     const detail = getSelectedRunDetail(st);
-    ensureOrthoTexture(detail, () => drawWasteMap(mapCanvas, store.state, getActiveMapItems(store.state)));
+    ensureOrthoTexture(detail, st, () => drawWasteMap(mapCanvas, store.state, getActiveMapItems(store.state)));
 
     const items = getActiveMapItems(st);
     setText(root, '[data-bind="map-count-badge"]', `Находок: ${items.length}`);
@@ -2646,7 +2917,7 @@ function createRk3576CoreSpec() {
     setText(
       root,
       '[data-bind="ortho-status"]',
-      detail?.images?.mosaic ? 'Снимки собраны' : 'Нет снимков'
+      detail?.images?.mosaic ? 'Сшитый ортофотоплан' : 'Нет снимков'
     );
 
     root.querySelectorAll('[data-map-src]').forEach((b) => {
@@ -2681,13 +2952,9 @@ function createRk3576CoreSpec() {
       const batchSel = root.querySelector('[data-input="batch-run"]');
       if (batchSel) {
         batchSel.addEventListener('change', async () => {
-          uiMemory.selectedRunId = batchSel.value;
-          store?.selectRun?.(batchSel.value);
-          const data = await Api.getRun?.(batchSel.value);
-          if (data?.run) {
-            uiMemory.cachedRunPayloads[data.run] = data;
-            store?.patch?.({ selectedRunId: data.run, selectedRunDetail: data });
-          }
+          uiMemory.showArchiveMap = true;
+          orthoImageUrl = '';
+          await loadRunDetail(root, batchSel.value);
           updateDom(root, store.state);
         });
       }
@@ -2697,10 +2964,10 @@ function createRk3576CoreSpec() {
           const items = getActiveMapItems(store.state);
           if (!items.length) return;
           const rect = mapCanvas.getBoundingClientRect();
-          const px = ((e.clientX - rect.left) / rect.width) * 320;
-          const py = ((e.clientY - rect.top) / rect.height) * 320;
-          const pad = 22;
-          const span = 320 - pad * 2;
+          const px = ((e.clientX - rect.left) / rect.width) * 420;
+          const py = ((e.clientY - rect.top) / rect.height) * 420;
+          const pad = 18;
+          const span = 420 - pad * 2;
           const wx = ((px - pad) / span) * 3.0 - 1.5;
           const wy = 1.5 - ((py - pad) / span) * 3.0;
           let bestIdx = -1;
@@ -2831,7 +3098,32 @@ function createRk3576CoreSpec() {
       });
 
       updateDom(root, state);
-      store?.refreshRuns?.();
+      if (!autoLoadStarted) {
+        autoLoadStarted = true;
+        Api.listRuns?.().then(async (res) => {
+          const runs = Array.isArray(res?.runs) ? res.runs : [];
+          if (runs.length) {
+            uiMemory.cachedRuns = runs;
+            store?.patch?.({ runs });
+            const best =
+              runs.find((r) => r.run === uiMemory.selectedRunId && r.has_mosaic) ||
+              runs.find((r) => r.run === 'team_full_cage_2026' && r.has_mosaic) ||
+              runs.find((r) => r.run === '20261205_003834_385478' && r.has_mosaic) ||
+              runs.find((r) => r.has_mosaic && Number(r.items_count || 0) > 0) ||
+              runs.find((r) => r.has_mosaic) ||
+              runs[0];
+            if (best?.run) {
+              const liveNow = getLiveItems(store.state);
+              const vNow = getVision(store.state);
+              if (!liveNow.length && !vNow?.has_live_mosaic) {
+                uiMemory.showArchiveMap = true;
+              }
+              await loadRunDetail(root, best.run);
+              if (rootEl) updateDom(rootEl, store.state);
+            }
+          }
+        }).catch(() => {});
+      }
     },
     onUpdate(arg1, arg2) {
       const { root, state } = resolveRootAndState(rootEl, arg1, arg2);
@@ -3236,11 +3528,12 @@ function foldTaskSections(id, target) {
     detail('Параметры и диагностика', sections.slice(4));
   } else if (id === 'power_link') {
     if (sections[2] && sections[0]) panel.insertBefore(sections[2], sections[0]);
+    if (sections[1] && sections[2]) sections[2].after(sections[1]);
     const status = sections[0]?.querySelector('[data-bind="preflight-blocker"]');
     if (status && sections[2]) panel.insertBefore(status, sections[2]);
-    detail('Состояние и настройки', [sections[0], sections[1], ...sections.slice(3)].filter(Boolean));
+    detail('Состояние и настройки', [sections[0], ...sections.slice(3)].filter(Boolean));
   } else if (id === 'rk3576_core') {
-    const tools = sections[0]?.querySelector('.hp-inline-form');
+    const tools = sections[0]?.querySelector('[data-role="batch-tools"]');
     const clear = sections[0]?.querySelector('[data-act="clear-map"]');
     detail('Обработка снимков', [tools, clear, ...sections.slice(2)].filter(Boolean));
   } else if (id === 'cam_main') {
@@ -3291,9 +3584,9 @@ function foldTaskSections(id, target) {
     if (label) button.textContent = label;
   });
   const nudges = {
-    '0,0,0,25': 'Z · Поворот ↶',
+    '0,0,0,25': 'Z · Влево ↶',
     '0.25,0,0,0': 'W · Вперёд',
-    '0,0,0,-25': 'X · Поворот ↷',
+    '0,0,0,-25': 'X · Вправо ↷',
     '0,-0.25,0,0': 'A · Влево',
     '0,0.25,0,0': 'D · Вправо',
     '-0.25,0,0,0': 'S · Назад',

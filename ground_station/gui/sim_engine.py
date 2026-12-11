@@ -16,17 +16,20 @@ from __future__ import annotations
 
 from collections import deque
 import math
+from pathlib import Path
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 
 SIM_TRASH_OBJECTS = [
-    {"id": 1, "class": "bottle", "label": "ПЭТ Бутылка", "fwd": 0.46, "right": -0.38, "color": (235, 175, 45), "size": (0.20, 0.08)},
-    {"id": 2, "class": "cup", "label": "Стакан", "fwd": 0.42, "right": 0.44, "color": (240, 242, 248), "size": (0.11, 0.11)},
-    {"id": 3, "class": "backpack", "label": "Пакет / Сумка", "fwd": -0.44, "right": 0.36, "color": (75, 95, 215), "size": (0.26, 0.22)},
-    {"id": 4, "class": "bottle", "label": "Банка", "fwd": -0.40, "right": -0.45, "color": (60, 195, 120), "size": (0.14, 0.08)},
-    {"id": 5, "class": "book", "label": "Картон / Упаковка", "fwd": 0.06, "right": 0.48, "color": (95, 155, 215), "size": (0.22, 0.16)},
+    {"id": 1, "class": "plastic", "label": "ПЭТ-бутылка", "fwd": -0.77, "right": -0.60, "color": (215, 138, 12), "size": (0.20, 0.08)},
+    {"id": 2, "class": "metal", "label": "Алюминиевая банка", "fwd": 0.65, "right": 0.42, "color": (24, 132, 232), "size": (0.15, 0.08)},
+    {"id": 3, "class": "paper", "label": "Крыло «17»", "fwd": 0.86, "right": -0.07, "color": (96, 172, 22), "size": (0.18, 0.15)},
+    {"id": 4, "class": "paper", "label": "Бумажный самолётик", "fwd": 0.62, "right": -0.62, "color": (96, 172, 22), "size": (0.22, 0.09)},
+    {"id": 5, "class": "plastic", "label": "Пачка снеков", "fwd": -0.96, "right": -0.14, "color": (215, 138, 12), "size": (0.16, 0.13)},
+    {"id": 6, "class": "metal", "label": "Банка энергетика", "fwd": -0.68, "right": 0.28, "color": (24, 132, 232), "size": (0.15, 0.08)},
+    {"id": 7, "class": "other", "label": "Плата электроники", "fwd": 0.30, "right": 0.06, "color": (150, 72, 210), "size": (0.09, 0.09)},
 ]
 
 
@@ -182,7 +185,7 @@ class PioneerSimulator:
             nf = max(-0.75, min(0.75, self._target_pos[0] + df))
             nr = max(-0.75, min(0.75, self._target_pos[1] + dr))
             nz = max(0.60, min(2.00, self._target_pos[2] + max(-0.30, min(0.30, float(up_m)))))
-            ny = ((self._target_pos[3] + max(-25.0, min(25.0, float(yaw_deg))) + 180.0) % 360.0) - 180.0
+            ny = ((self._target_pos[3] + max(-180.0, min(180.0, float(yaw_deg))) + 180.0) % 360.0) - 180.0
             self._target_pos = [nf, nr, nz, ny]
         self.log(f"Шаг по носу -> fwd={nf:+.2f}, right={nr:+.2f}, z={nz:.2f} м, yaw={ny:+.0f}°")
         return {"ok": True, "target": [nf, nr, nz], "yaw_deg": round(ny, 1)}
@@ -434,6 +437,15 @@ class PioneerSimulator:
         import numpy as np
 
         S = 1200  # 1200 px = 3.0 m => 400 px/m
+        real_floor_path = Path(__file__).resolve().parents[2] / "pioneer_kit" / "demo_media" / "cage_floor_sim_1200.jpg"
+        if real_floor_path.is_file():
+            loaded = cv2.imread(str(real_floor_path), cv2.IMREAD_COLOR)
+            if loaded is not None:
+                if loaded.shape[:2] != (S, S):
+                    loaded = cv2.resize(loaded, (S, S), interpolation=cv2.INTER_AREA)
+                self._floor_tex = loaded
+                return self._floor_tex
+
         ppm = 400.0
         rng = np.random.default_rng(42)
         tex = rng.integers(36, 48, size=(S, S, 3), dtype=np.uint8)
@@ -517,11 +529,9 @@ class PioneerSimulator:
         ])
         dst = np.float32([[0, 0], [640, 0], [640, 400], [0, 400]])
         M = cv2.getPerspectiveTransform(src, dst)
-        warped = cv2.warpPerspective(tex, M, (640, 400), borderValue=(25, 25, 28))
-        # Имитация монохромного global-shutter сенсора OV9281
-        gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
-        opt_bgr = cv2.merge([gray, gray, (gray * 0.94).astype(np.uint8)])
-        opt_bgr = cv2.resize(opt_bgr, (1280, 800), interpolation=cv2.INTER_LINEAR)
+        warped = cv2.warpPerspective(tex, M, (640, 400), borderValue=(28, 28, 30))
+        # Сохраняем естественную текстуру реального пола клетки для точной 4-классовой YOLO детекции
+        opt_bgr = cv2.resize(warped, (1280, 800), interpolation=cv2.INTER_LINEAR)
 
         # Синтетические боксы видимого мусора в OPT-кадре
         dets = []

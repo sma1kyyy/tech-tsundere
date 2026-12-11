@@ -583,16 +583,18 @@ class DroneAgent:
                     time.sleep(2.0)
                     continue
             try:
-                wait_s = next_frame_at - time.monotonic()
-                if wait_s > 0:
-                    time.sleep(wait_s)
+                # Непрерывно вычитываем кадры из /tmp/maincamera, чтобы не переполнять shmsink-буфер,
+                # а JPEG-кодирование ограничиваем до target_fps для экономии CPU и снижения нагрева.
                 frame = self.camera.get_cv_frame(timeout=2.0)
-                next_frame_at = time.monotonic() + (1.0 / max(1, self.target_fps))
                 if frame is None:
                     continue
                 fail_streak = 0
                 warned = False
                 self.camera_ok = True
+                now_enc = time.monotonic()
+                if now_enc < next_frame_at:
+                    continue
+                next_frame_at = now_enc + (1.0 / max(1, self.target_fps))
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
                 if ok:
                     data = jpg.tobytes()
@@ -677,16 +679,19 @@ class DroneAgent:
                     time.sleep(2.5)
                     continue
             try:
-                wait_s = next_frame_at - time.monotonic()
-                if wait_s > 0:
-                    time.sleep(wait_s)
+                # КРИТИЧНО: непрерывно вычитываем /tmp/optcamera (1280x800@30fps = 46 МБ/с при shmsink 16 МБ)!
+                # Sleep перед get_cv_frame() вызывает переполнение shmsink и обрыв OPT на 0.0 FPS.
+                # Троттлим ТОЛЬКО cv2.imencode() до opt_target_fps!
                 frame = self.opt_camera.get_cv_frame(timeout=2.0)
-                next_frame_at = time.monotonic() + (1.0 / max(1, self.opt_target_fps))
                 if frame is None:
                     continue
                 fail_streak = 0
                 warned = False
                 self.opt_camera_ok = True
+                now_enc = time.monotonic()
+                if now_enc < next_frame_at:
+                    continue
+                next_frame_at = now_enc + (1.0 / max(1, self.opt_target_fps))
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if ok:
                     data = jpg.tobytes()
@@ -875,16 +880,17 @@ class DroneAgent:
         """
         Физический разворот дрона на месте в режиме OPT через set_manual_speed_body_fixed(yaw_rate=...)
         с замкнутым интегрированием гироскопа get_gyro()[2], ранним торможением (78%) и фиксацией точки.
+        Поддерживает как шаги ручного управления (±25°), так и полные развороты 90°/180° в автооблёте.
         """
-        delta = clamp(delta_deg, -NUDGE_STEP_YAW_MAX_DEG, NUDGE_STEP_YAW_MAX_DEG)
+        delta = clamp(delta_deg, -180.0, 180.0)
         if abs(delta) < 1.0:
             return 0.0
         # Эмпирический масштаб гироскоп -> визуальный поворот OPT (проверено на Pioneer Mini 2)
         gyro_scale = 1.22
-        rate_mag = 0.60  # рад/с (~34°/с, плавно и безопасно в пределах SDK <= 1.82 рад/с)
+        rate_mag = 0.65  # рад/с (~37°/с, плавно и безопасно в пределах SDK <= 1.82 рад/с)
         yaw_rate = math.copysign(rate_mag, delta)
         stop_threshold = abs(delta) * 0.78
-        max_dur_s = max(0.30, min(2.2, abs(delta) / 18.0 + 0.35))
+        max_dur_s = max(0.35, min(6.5, abs(delta) / 18.0 + 0.45))
 
         turned_deg = 0.0
         start_yaw = self._est_yaw_deg
@@ -1206,6 +1212,8 @@ class DroneAgent:
             "arbitrary_start_fix": True,
             "nose_first_fix": True,
             "opt_yaw_control_fix": True,
+            "opt_shm_drain_fix": True,
+            "vision_360_nose_first": True,
             "agent_version": AGENT_VERSION,
             "logs": list(self.logs),
         }
@@ -1797,32 +1805,38 @@ class DroneAgent:
 
         # 2. Разворот на месте носом (передней камерой MAIN) строго на целевую точку
         if nose_first and horiz_dist >= 0.08:
-            raw_yaw = self.drone.get_local_yaw_lps()
-            cur_yaw = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else self.yaw0
+            nav_sys_now = enum_name(self.drone.get_nav_system()).upper()
+            cur_yaw = self._effective_yaw_deg()
             desired_yaw = compute_heading_to_point_deg(cur[0], cur[1], tx, ty, cur_yaw)
-            turn_err = abs(angle_diff_deg(desired_yaw, cur_yaw))
+            d_turn = angle_diff_deg(desired_yaw, cur_yaw)
+            turn_err = abs(d_turn)
             self.yaw0 = desired_yaw
             if turn_err >= MIN_TURN_IN_PLACE_DEG:
-                turn_s = max(2, min(4, math.ceil(turn_err / TURN_RATE_DEG_PER_S)))
                 self.mission_stage = f"turn_{stage_name}"
                 self.set_led(1.0, 0.75, 0.0)
-                self.log(
-                    f"Разворот на месте -> курс {desired_yaw:+.0f}° (поворот {turn_err:.0f}°) лицом к [{label}] [{turn_s}s]"
-                )
-                self.drone.go_to_local_point(cur[0], cur[1], tz, yaw=self.yaw0, time=int(turn_s))
-                t_t0 = time.monotonic()
-                while time.monotonic() < t_t0 + turn_s + 1.8:
-                    p_turn = self._check_safe(airborne=True)
-                    ry = self.drone.get_local_yaw_lps()
-                    cy_now = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
-                    if self._obstacle_brake_event.is_set():
-                        self.yaw0 = cy_now
-                        self.drone.go_to_local_point(p_turn[0], p_turn[1], p_turn[2], yaw=self.yaw0, time=1)
-                        self.log(f"Остановка разворота к [{label}] по торможению камеры MAIN — точка зафиксирована.")
-                        return
-                    if time.monotonic() >= t_t0 + turn_s * 0.65 and abs(angle_diff_deg(self.yaw0, cy_now)) <= 10.0:
-                        break
-                    time.sleep(0.10)
+                if nav_sys_now == "OPT" and hasattr(self.drone, "set_manual_speed_body_fixed"):
+                    self.log(
+                        f"Разворот на месте (OPT/gyro) -> курс {desired_yaw:+.0f}° (Δ={d_turn:+.0f}°) лицом к [{label}]"
+                    )
+                    self._rotate_in_place_opt(d_turn)
+                else:
+                    turn_s = max(2, min(4, math.ceil(turn_err / TURN_RATE_DEG_PER_S)))
+                    self.log(
+                        f"Разворот на месте -> курс {desired_yaw:+.0f}° (поворот {turn_err:.0f}°) лицом к [{label}] [{turn_s}s]"
+                    )
+                    self.drone.go_to_local_point(cur[0], cur[1], tz, yaw=self.yaw0, time=int(turn_s))
+                    t_t0 = time.monotonic()
+                    while time.monotonic() < t_t0 + turn_s + 1.8:
+                        p_turn = self._check_safe(airborne=True)
+                        cy_now = self._effective_yaw_deg()
+                        if self._obstacle_brake_event.is_set():
+                            self.yaw0 = cy_now
+                            self.drone.go_to_local_point(p_turn[0], p_turn[1], p_turn[2], yaw=self.yaw0, time=1)
+                            self.log(f"Остановка разворота к [{label}] по торможению камеры MAIN — точка зафиксирована.")
+                            return
+                        if time.monotonic() >= t_t0 + turn_s * 0.65 and abs(angle_diff_deg(self.yaw0, cy_now)) <= 10.0:
+                            break
+                        time.sleep(0.10)
                 cur = self._check_safe(airborne=True)
 
         if self._obstacle_brake_event.is_set():
@@ -2594,8 +2608,7 @@ class DroneAgent:
                 fwd_m, right_m = sdk_offset_to_nose(dx, dy, self.cage_yaw0)
                 d_tof = self.drone.get_dist_sensor_data()
                 z_m = float(d_tof) if (d_tof is not None and math.isfinite(float(d_tof)) and 0.08 < float(d_tof) < 3.5) else max(0.05, p[2] - self.cage_center[2])
-                ry = self.drone.get_local_yaw_lps()
-                cyaw = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                cyaw = self._effective_yaw_deg()
                 rel_yaw = angle_diff_deg(cyaw, self.cage_yaw0)
                 roll_d, pitch_d = 0.0, 0.0
                 if hasattr(self.drone, "get_orientation"):
@@ -2683,281 +2696,245 @@ class DroneAgent:
 
                 return scan, pose
 
+            exported = False
+
+            def _export_run_artifacts() -> None:
+                nonlocal exported
+                if exported:
+                    return
+                if not keyframes_meta and not mapper.trajectory:
+                    return
+                exported = True
+                try:
+                    (run_dir / "frames_telemetry.json").write_text(
+                        json.dumps(
+                            {
+                                "run_id": run_id,
+                                "sweep_mode": "vision_360_nose_first",
+                                "altitude_m": cfg["altitude_m"],
+                                "videos": recorded_videos,
+                                "keyframes": keyframes_meta,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                    export_res = mapper.export_run(
+                        run_dir,
+                        run_id=run_id,
+                        extra_meta={
+                            "autonomous_onboard": True,
+                            "sweep_mode": "vision_360_nose_first",
+                            "keyframes": len(keyframes_meta),
+                            "main_keyframes": main_key_idx,
+                            "videos": recorded_videos,
+                            "final_stage": self.explore_stage,
+                            "last_error": self.last_error or "",
+                        },
+                    )
+                    self.explore_last_export = export_res
+                    self._explore_log(
+                        f"Бортовой экспорт завершён: {run_id} (OPT={len(keyframes_meta)}, MAIN={main_key_idx}, видео={list(recorded_videos.keys())})"
+                    )
+                except Exception as exp_exc:
+                    self._explore_log(f"Ошибка бортового экспорта: {exp_exc}")
+
             def _turn_to_rel_yaw(target_rel_yaw: float) -> None:
                 _, _, _, cur_rel, _, _, p_now = _cur_pose()
                 d_ang = angle_diff_deg(target_rel_yaw, cur_rel)
                 target_sdk_yaw = wrap_angle_deg(self.cage_yaw0 + target_rel_yaw)
                 self.yaw0 = target_sdk_yaw
-                turn_s = max(1, min(4, math.ceil(abs(d_ang) / TURN_RATE_DEG_PER_S)))
-                self.drone.go_to_local_point(p_now[0], p_now[1], tz, yaw=self.yaw0, time=int(turn_s))
-                t_end = time.monotonic() + turn_s + 1.2
-                while time.monotonic() < t_end:
-                    self._check_safe(airborne=True)
-                    ry = self.drone.get_local_yaw_lps()
-                    cy = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
-                    if abs(angle_diff_deg(self.yaw0, cy)) <= 8.0:
-                        break
-                    time.sleep(0.10)
+                if abs(d_ang) >= 4.0:
+                    if not cfg["is_simulator"] and nav_sys == "OPT" and hasattr(self.drone, "set_manual_speed_body_fixed"):
+                        self._rotate_in_place_opt(d_ang)
+                    else:
+                        turn_s = max(1, min(4, math.ceil(abs(d_ang) / TURN_RATE_DEG_PER_S)))
+                        self.drone.go_to_local_point(p_now[0], p_now[1], tz, yaw=self.yaw0, time=int(turn_s))
+                        t_end = time.monotonic() + turn_s + 1.2
+                        while time.monotonic() < t_end:
+                            self._check_safe(airborne=True)
+                            ry = self.drone.get_local_yaw_lps()
+                            cy = float(ry) if (ry is not None and math.isfinite(float(ry))) else self.yaw0
+                            self._est_yaw_deg = wrap_angle_deg(cy)
+                            if abs(angle_diff_deg(self.yaw0, cy)) <= 8.0:
+                                break
+                            time.sleep(0.08)
                 self.explore_turns_done += 1
                 scanner.reset_filter()
-                time.sleep(cfg["step_pause_s"])
-                _sense(save_keyframe=True)
+                time.sleep(0.08 if cfg["is_simulator"] else cfg["step_pause_s"])
+                _sense(save_keyframe=True, save_main_keyframe=True, zone_label=f"TURN_{int(round(target_rel_yaw)):+d}")
 
             def _battery_low() -> bool:
                 b = self.drone.get_battery_status()
                 return bool(b and b[0] is not None and math.isfinite(float(b[0])) and float(b[0]) <= cfg["min_battery_v"])
 
-            # Первичное сканирование в центре (MAIN +10° вперёд по сетке)
-            scanner.reset_filter()
-            scan0, pose0 = _sense(save_keyframe=True, zone_label="CENTER_FWD", scan_forward=True)
+            # Гарантируем, что передняя камера MAIN смотрит СТРОГО ВПЕРЁД (+10°):
+            # полёты боком и вслепую полностью запрещены — дрон всегда летит туда, куда смотрит сервопривод!
+            self.set_gimbal(cfg.get("gimbal_deg", GIMBAL_FORWARD_DEG))
+            time.sleep(0.10 if cfg["is_simulator"] else 0.45)
+
+            # ФАЗА 1: 360° круговое сканирование на месте после взлёта (0° -> +90° -> +180° -> -90°),
+            # чтобы понять свои точные координаты внутри клетки, расстояния до всех 4 сеток и свободное направление!
+            self.explore_stage = "scan_360"
+            self.mission_stage = "explore_scan_360"
+            self.explore_detail = "Круговое 360° сканирование на месте камерой MAIN (+10°) для локализации в клетке"
+            self.set_led(1.0, 0.75, 0.0)
+            scan_dirs = [0.0, 90.0, 180.0, -90.0]
+            dir_clearances: Dict[float, float] = {}
+            cmd_rel_yaw = 0.0
+            for idx_d, heading_deg in enumerate(scan_dirs):
+                if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
+                    break
+                if idx_d > 0:
+                    cmd_rel_yaw = heading_deg
+                    _turn_to_rel_yaw(heading_deg)
+                if idx_d == 0:
+                    scanner.reset_filter()
+                    sc_dir, _ = _sense(save_keyframe=True, save_main_keyframe=True, zone_label=f"SCAN360_{int(heading_deg):+d}", scan_forward=True)
+                else:
+                    sc_dir = dict(self.explore_last_scan or {})
+                vd = sc_dir.get("visual_wall_dist_m")
+                dir_clearances[heading_deg] = float(vd) if isinstance(vd, (int, float)) else 1.50
+                self._explore_log(
+                    f"360° локализация [{heading_deg:+.0f}°]: до сетки={dir_clearances[heading_deg]:.2f} м (стен={mapper.get_cage_estimate()['walls_discovered_count']}/4)"
+                )
+
+            # Выбираем самое свободное направление по результатам 360° скана; при равенстве (±0.15 м) летим прямо по текущему курсу без лишнего разворота
+            if dir_clearances and not self.stop_event.is_set() and not self.emergency.is_set():
+                cur_clr = dir_clearances.get(cmd_rel_yaw, 0.0)
+                best_heading, best_clr = max(dir_clearances.items(), key=lambda kv: kv[1])
+                if best_clr > cur_clr + 0.15 and abs(angle_diff_deg(best_heading, cmd_rel_yaw)) >= 15.0:
+                    cmd_rel_yaw = best_heading
+                    _turn_to_rel_yaw(best_heading)
+
             if cfg["turn_direction"] == "left":
                 turn_sign = +1.0
             elif cfg["turn_direction"] == "right":
                 turn_sign = -1.0
             else:
-                sc_c = scan0.get("sector_clearance") or {}
-                turn_sign = +1.0 if float(sc_c.get("left", 0.5)) >= float(sc_c.get("right", 0.5)) else -1.0
+                turn_sign = +1.0
 
-            # В режиме OPT у Pioneer Mini 2 курс get_local_yaw_lps() фиксирован на 0.0°:
-            # вместо холостого кручения на месте выполняем плавный полный 9-точечный облёт всей клетки
-            # (центр + весь периметр ±grid_span_m + возврат в центр) с цветным надиром MAIN (-80°) и OPT (-90°)!
-            use_full_cage_grid = (
-                cfg["sweep_mode"] == "full_cage_grid"
-                or (cfg["sweep_mode"] == "auto" and not cfg["is_simulator"] and nav_sys == "OPT")
+            est_init = mapper.get_cage_estimate()
+            self._explore_log(
+                f"Локализация 360° завершена: клетка≈{est_init['cage_size_m'][0]:.2f}×{est_init['cage_size_m'][1]:.2f} м, "
+                f"курс старта={cmd_rel_yaw:+.0f}°, обход={'+90°' if turn_sign > 0 else '-90°'} (строго носом вперёд!)."
             )
 
-            if use_full_cage_grid:
-                span = cfg["grid_span_m"]
-                waypoints = [
-                    ("ЦЕНТР", 0.0, 0.0),
-                    ("СЕВЕР", +span, 0.0),
-                    ("СЕВЕРО-ВОСТОК", +span, +span),
-                    ("ВОСТОК", 0.0, +span),
-                    ("ЮГО-ВОСТОК", -span, +span),
-                    ("ЮГ", -span, 0.0),
-                    ("ЮГО-ЗАПАД", -span, -span),
-                    ("ЗАПАД", 0.0, -span),
-                    ("СЕВЕРО-ЗАПАД", +span, -span),
-                ]
-                self.explore_max_legs = len(waypoints)
-                self._explore_log(
-                    f"В воздухе ({pose0[2]:.2f} м)! Режим полного плавного облёта клетки ±{span:.2f} м "
-                    f"(9 точек + центр, MAIN -80° цветной надир + OPT -90° + видео, сетка={scan0.get('visual_wall_dist_m')} м)."
-                )
-                # Переводим подвес MAIN в надир -80° для цветной 2D/3D-карты пола и YOLO по цветным кадрам
-                self.set_gimbal(-80.0)
-                time.sleep(0.75)
+            # ФАЗА 2: Автономный облёт СТРОГО ВПЕРЁД по сервокамере MAIN (+10°) до сетки -> разворот на месте -> следующая сетка
+            safe_xy = MAX_XY_GUARD_M - 0.20
+            for leg in range(1, cfg["max_legs"] + 1):
+                if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
+                    break
+                self.explore_stage = "explore_forward"
+                self.mission_stage = f"explore_leg_{leg:02d}"
+                self.explore_detail = f"Проход {leg}/{cfg['max_legs']}: полёт строго вперёд по MAIN до сетки (курс {cmd_rel_yaw:+.0f}°)"
+                self.set_led(0.2, 0.6, 1.0)
 
-                for wp_idx, (wp_name, wf, wr) in enumerate(waypoints, start=1):
+                for _step in range(14):
                     if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
                         break
-                    self.explore_stage = "explore_forward"
-                    self.mission_stage = f"explore_wp_{wp_idx:02d}"
-                    self.explore_detail = f"Точка {wp_idx}/{len(waypoints)} [{wp_name}] ({wf:+.2f}, {wr:+.2f}) м"
-                    self.set_led(0.2, 0.65, 1.0)
+                    scan, (f0, r0, _z0, rel_y, _, _, p0) = _sense(save_keyframe=(_step % 2 == 0))
+                    if scan.get("wall_reached"):
+                        self._explore_log(f"Проход {leg}: сетка по MAIN на {scan.get('visual_wall_dist_m')} м -> стоп и разворот.")
+                        break
 
-                    dx_s, dy_s = nose_to_sdk_offset(wf, wr, self.cage_yaw0)
+                    step_d = cfg["step_m"]
+                    vd = scan.get("visual_wall_dist_m")
+                    if isinstance(vd, (int, float)):
+                        step_d = max(0.16, min(step_d, max(0.0, float(vd) - cfg["stop_dist_m"]) * 0.78))
+
+                    # Движемся СТРОГО вдоль текущего носа (куда смотрит сервокамера MAIN!), без бокового скольжения
+                    eff_yaw = rel_y if abs(angle_diff_deg(rel_y, cmd_rel_yaw)) <= 30.0 else cmd_rel_yaw
+                    rad = math.radians(eff_yaw)
+                    nf = f0 + step_d * math.cos(rad)
+                    nr = r0 - step_d * math.sin(rad)
+                    if abs(nf) > safe_xy or abs(nr) > safe_xy:
+                        nf = clamp(nf, -safe_xy, safe_xy)
+                        nr = clamp(nr, -safe_xy, safe_xy)
+                        if math.hypot(nf - f0, nr - r0) < 0.08:
+                            self._explore_log(f"Проход {leg}: достигнут безопасный предел клетки -> разворот.")
+                            break
+
+                    dx_s, dy_s = nose_to_sdk_offset(nf, nr, self.cage_yaw0)
                     tx, ty = self.cage_center[0] + dx_s, self.cage_center[1] + dy_s
-                    cur_p = self._check_safe(airborne=True)
-                    leg_dist = math.hypot(tx - cur_p[0], ty - cur_p[1])
-                    if leg_dist > 0.08:
-                        t_mov = max(2, min(6, math.ceil(leg_dist / 0.36)))
-                        self._explore_log(f"Перелёт {wp_idx}/{len(waypoints)} -> [{wp_name}] ({wf:+.2f}, {wr:+.2f}) м [{t_mov} с]...")
-                        self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(t_mov))
-                        t_start = time.monotonic()
-                        t_dl = t_start + t_mov + 2.2
-                        last_mid_t = t_start
-                        while time.monotonic() < t_dl:
-                            p_m = self._check_safe(airborne=True)
-                            now_t = time.monotonic()
-                            if now_t - last_mid_t >= 0.90:
-                                _sense(save_keyframe=True, save_main_keyframe=False, zone_label=f"TRANSIT_{wp_name}", scan_forward=False)
-                                last_mid_t = now_t
-                            if now_t >= t_start + max(0.8, t_mov * 0.65) and math.hypot(p_m[0] - tx, p_m[1] - ty) <= 0.14:
-                                break
-                            time.sleep(0.10)
+                    t_mov = max(1, min(3, math.ceil(math.hypot(tx - p0[0], ty - p0[1]) / CRUISE_SPEED_MPS)))
+                    self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(t_mov))
 
-                    # Стабилизация в точке и синхронная съёмка MAIN (-80° цвет) + OPT (-90° моно)
-                    self.set_led(0.0, 1.0, 0.35)
-                    t_hov = time.monotonic() + cfg["hover_s"]
-                    while time.monotonic() < t_hov:
-                        self._check_safe(airborne=True)
-                        time.sleep(0.10)
-                    _, p_cap = _sense(save_keyframe=True, save_main_keyframe=True, zone_label=wp_name, scan_forward=False)
-                    self.explore_legs_done = wp_idx
-                    self._explore_log(
-                        f"Снято [{wp_name}] ({wp_idx}/{len(waypoints)}): pos=({p_cap[0]:+.2f}, {p_cap[1]:+.2f}, z={p_cap[2]:.2f} м)"
-                    )
-
-                # Возврат строго в исходный центр (0, 0) при фиксированном курсе yaw0 (без кружения!)
-                if cfg["return_to_center"] and not self.stop_event.is_set() and not self.emergency.is_set():
-                    self.explore_stage = "return_center"
-                    self.explore_detail = "Плавный возврат в центр клетки (0.00, 0.00) м"
-                    self.set_led(0.3, 0.9, 0.4)
-                    cur_p = self._check_safe(airborne=True)
-                    ret_dist = math.hypot(self.home[0] - cur_p[0], self.home[1] - cur_p[1])
-                    ret_s = max(2, min(6, math.ceil(ret_dist / 0.34)))
-                    self._explore_log(f"Возврат в центр клетки ({ret_dist:.2f} м, {ret_s} с)...")
-                    self.drone.go_to_local_point(self.home[0], self.home[1], tz, yaw=self.yaw0, time=int(ret_s))
-                    t_r0 = time.monotonic()
-                    t_rdl = t_r0 + ret_s + 2.5
-                    while time.monotonic() < t_rdl:
-                        p_r = self._check_safe(airborne=True)
-                        if time.monotonic() >= t_r0 + max(0.8, ret_s * 0.65) and math.hypot(p_r[0] - self.home[0], p_r[1] - self.home[1]) <= 0.14:
+                    t_dl = time.monotonic() + t_mov + 0.8
+                    while time.monotonic() < t_dl:
+                        p_m = self._check_safe(airborne=True)
+                        if math.hypot(p_m[0] - tx, p_m[1] - ty) <= 0.12:
                             break
-                        time.sleep(0.10)
-                    time.sleep(0.6)
-                    _sense(save_keyframe=True, save_main_keyframe=True, zone_label="ЦЕНТР_ФИНАЛ", scan_forward=False)
-                    # Возвращаем подвес прямо (+10°) для контрольной панорамы и посадки
-                    self.set_gimbal(GIMBAL_FORWARD_DEG)
-                    time.sleep(0.55)
-                    _sense(save_keyframe=False, save_main_keyframe=False, zone_label="CENTER_END_FWD", scan_forward=True)
-            else:
-                self._explore_log(f"В воздухе! Визуально до сетки: {scan0.get('visual_wall_dist_m')} м, обход: {'+90°' if turn_sign > 0 else '-90°'}")
+                        time.sleep(0.08 if cfg["is_simulator"] else 0.10)
+                    time.sleep(0.06 if cfg["is_simulator"] else cfg["step_pause_s"])
 
-                # 3. Автономный цикл по зрению с разворотом на сетку (симулятор / LPS с живым yaw)
-                safe_xy = MAX_XY_GUARD_M - 0.20
-                cmd_rel_yaw = 0.0
-                for leg in range(1, cfg["max_legs"] + 1):
-                    if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
-                        break
-                    self.explore_stage = "explore_forward"
-                    self.mission_stage = f"explore_leg_{leg:02d}"
-                    self.explore_detail = f"Проход {leg}/{cfg['max_legs']}: полёт прямо по MAIN до сетки"
-                    self.set_led(0.2, 0.6, 1.0)
+                self.explore_legs_done = leg
+                est_now = mapper.get_cage_estimate()
+                self._explore_log(
+                    f"Проход {leg} завершён: стен={est_now['walls_discovered_count']}/4, "
+                    f"клетка≈{est_now['cage_size_m'][0]:.2f}×{est_now['cage_size_m'][1]:.2f} м, "
+                    f"покрытие={est_now['coverage_pct']:.0f}%"
+                )
+                if leg >= 4 and est_now["walls_discovered_count"] >= 4 and est_now["coverage_pct"] >= min(cfg["target_coverage_pct"], 85.0):
+                    break
 
-                    for _step in range(14):
-                        if self.stop_event.is_set() or self.emergency.is_set() or _battery_low():
-                            break
-                        scan, (f0, r0, _z0, rel_y, _, _, p0) = _sense(save_keyframe=(_step % 2 == 0))
-                        if scan.get("wall_reached"):
-                            self._explore_log(f"Проход {leg}: сетка по MAIN на {scan.get('visual_wall_dist_m')} м -> стоп и разворот.")
-                            break
-
-                        step_d = cfg["step_m"]
-                        vd = scan.get("visual_wall_dist_m")
-                        if isinstance(vd, (int, float)):
-                            step_d = max(0.16, min(step_d, max(0.0, float(vd) - cfg["stop_dist_m"]) * 0.78))
-
-                        eff_yaw = rel_y if abs(angle_diff_deg(rel_y, cmd_rel_yaw)) <= 35.0 else cmd_rel_yaw
-                        rad = math.radians(eff_yaw)
-                        nf = f0 + step_d * math.cos(rad)
-                        nr = r0 - step_d * math.sin(rad)
-                        if abs(nf) > safe_xy or abs(nr) > safe_xy:
-                            nf = clamp(nf, -safe_xy, safe_xy)
-                            nr = clamp(nr, -safe_xy, safe_xy)
-                            if math.hypot(nf - f0, nr - r0) < 0.08:
-                                self._explore_log(f"Проход {leg}: достигнут безопасный предел клетки -> разворот.")
-                                break
-
-                        dx_s, dy_s = nose_to_sdk_offset(nf, nr, self.cage_yaw0)
-                        tx, ty = self.cage_center[0] + dx_s, self.cage_center[1] + dy_s
-                        t_mov = max(1, min(3, math.ceil(math.hypot(tx - p0[0], ty - p0[1]) / CRUISE_SPEED_MPS)))
-                        self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=int(t_mov))
-
-                        t_dl = time.monotonic() + t_mov + 0.8
-                        while time.monotonic() < t_dl:
-                            p_m = self._check_safe(airborne=True)
-                            if math.hypot(p_m[0] - tx, p_m[1] - ty) <= 0.12:
-                                break
-                            time.sleep(0.10)
-                        time.sleep(cfg["step_pause_s"])
-
-                    self.explore_legs_done = leg
-                    est_now = mapper.get_cage_estimate()
-                    self._explore_log(
-                        f"Проход {leg} завершён: стен={est_now['walls_discovered_count']}/4, "
-                        f"клетка≈{est_now['cage_size_m'][0]:.2f}×{est_now['cage_size_m'][1]:.2f} м, "
-                        f"покрытие={est_now['coverage_pct']:.0f}%"
-                    )
-                    if leg >= 4 and est_now["walls_discovered_count"] >= 4 and est_now["coverage_pct"] >= cfg["target_coverage_pct"]:
-                        break
-
-                    if leg < cfg["max_legs"] and not _battery_low():
-                        self.explore_stage = "turn_at_net"
-                        self.set_led(1.0, 0.75, 0.0)
+                if leg < cfg["max_legs"] and not _battery_low():
+                    self.explore_stage = "turn_at_net"
+                    self.set_led(1.0, 0.75, 0.0)
+                    cmd_rel_yaw = wrap_angle_deg(cmd_rel_yaw + turn_sign * 90.0)
+                    self._explore_log(f"Разворот на месте -> курс {cmd_rel_yaw:+.0f}° на следующую сетку...")
+                    _turn_to_rel_yaw(cmd_rel_yaw)
+                    scan_post, _ = _sense(save_keyframe=False)
+                    if scan_post.get("wall_reached"):
                         cmd_rel_yaw = wrap_angle_deg(cmd_rel_yaw + turn_sign * 90.0)
-                        self._explore_log(f"Разворот на месте -> курс {cmd_rel_yaw:+.0f}° на следующую сетку...")
+                        self._explore_log(f"Угол занят сеткой -> докручиваем на {cmd_rel_yaw:+.0f}°.")
                         _turn_to_rel_yaw(cmd_rel_yaw)
-                        scan_post, _ = _sense(save_keyframe=False)
-                        if scan_post.get("wall_reached"):
-                            cmd_rel_yaw = wrap_angle_deg(cmd_rel_yaw + turn_sign * 90.0)
-                            self._explore_log(f"Угол занят сеткой -> докручиваем на {cmd_rel_yaw:+.0f}°.")
-                            _turn_to_rel_yaw(cmd_rel_yaw)
 
-                # 4. Дообследование неисследованной внутренней зоны (frontier), если осталось покрытие и заряд
-                est_pre = mapper.get_cage_estimate()
-                if (
-                    est_pre["walls_discovered_count"] >= 4
-                    and est_pre["coverage_pct"] < cfg["target_coverage_pct"]
-                    and not self.stop_event.is_set()
-                    and not _battery_low()
-                ):
-                    frontier = mapper.find_next_unexplored_target(min_wall_clearance_m=0.60)
-                    if frontier is not None:
-                        self.explore_stage = "interior_sweep"
-                        ff, fr = clamp(frontier[0], -safe_xy, safe_xy), clamp(frontier[1], -safe_xy, safe_xy)
-                        self._explore_log(f"Дообследование внутренней зоны ({ff:+.2f}, {fr:+.2f}) м...")
-                        dx_f, dy_f = nose_to_sdk_offset(ff, fr, self.cage_yaw0)
-                        self._turn_and_fly_to(self.cage_center[0] + dx_f, self.cage_center[1] + dy_f, tz, label="Интерьер", stage_name="explore_interior", nose_first=True)
-                        time.sleep(cfg["step_pause_s"])
-                        _sense(save_keyframe=True)
+            # ФАЗА 3: Дообследование неисследованной внутренней зоны (строго носом вперёд!)
+            est_pre = mapper.get_cage_estimate()
+            if (
+                est_pre["walls_discovered_count"] >= 4
+                and est_pre["coverage_pct"] < cfg["target_coverage_pct"]
+                and not self.stop_event.is_set()
+                and not _battery_low()
+            ):
+                frontier = mapper.find_next_unexplored_target(min_wall_clearance_m=0.60)
+                if frontier is not None:
+                    self.explore_stage = "interior_sweep"
+                    ff, fr = clamp(frontier[0], -safe_xy, safe_xy), clamp(frontier[1], -safe_xy, safe_xy)
+                    self._explore_log(f"Дообследование внутренней зоны ({ff:+.2f}, {fr:+.2f}) м (носом вперёд)...")
+                    dx_f, dy_f = nose_to_sdk_offset(ff, fr, self.cage_yaw0)
+                    self._turn_and_fly_to(self.cage_center[0] + dx_f, self.cage_center[1] + dy_f, tz, label="Интерьер", stage_name="explore_interior", nose_first=True)
+                    time.sleep(cfg["step_pause_s"])
+                    _sense(save_keyframe=True, save_main_keyframe=True, zone_label="INTERIOR")
 
-                # 5. Возврат в вычисленный по зрению ЦЕНТР клетки и мягкая посадка
-                if cfg["return_to_center"] and not self.stop_event.is_set() and not self.emergency.is_set():
-                    est_c = mapper.get_cage_estimate()
-                    cx_r, cy_f = est_c["cage_center_m"]
-                    rf_c, rr_c = clamp(cy_f, -safe_xy, safe_xy), clamp(cx_r, -safe_xy, safe_xy)
-                    dx_c, dy_c = nose_to_sdk_offset(rf_c, rr_c, self.cage_yaw0)
-                    self.explore_stage = "return_center"
-                    self._explore_log(f"Возврат в оценённый центр клетки ({rr_c:+.2f}, {rf_c:+.2f}) м...")
-                    self._turn_and_fly_to(
-                        self.cage_center[0] + dx_c,
-                        self.cage_center[1] + dy_c,
-                        self.cage_center[2] + min(cfg["altitude_m"], 1.15),
-                        label="Центр клетки",
-                        stage_name="explore_return",
-                        nose_first=True,
-                    )
-                    _sense(save_keyframe=True)
+            # ФАЗА 4: Возврат строго носом вперёд в вычисленный по зрению ЦЕНТР клетки и мягкая посадка
+            if cfg["return_to_center"] and not self.stop_event.is_set() and not self.emergency.is_set():
+                est_c = mapper.get_cage_estimate()
+                cx_r, cy_f = est_c["cage_center_m"]
+                rf_c, rr_c = clamp(cy_f, -safe_xy, safe_xy), clamp(cx_r, -safe_xy, safe_xy)
+                dx_c, dy_c = nose_to_sdk_offset(rf_c, rr_c, self.cage_yaw0)
+                self.explore_stage = "return_center"
+                self._explore_log(f"Возврат носом вперёд в центр клетки ({rr_c:+.2f}, {rf_c:+.2f}) м...")
+                self._turn_and_fly_to(
+                    self.cage_center[0] + dx_c,
+                    self.cage_center[1] + dy_c,
+                    self.cage_center[2] + min(cfg["altitude_m"], 1.15),
+                    label="Центр клетки",
+                    stage_name="explore_return",
+                    nose_first=True,
+                )
+                _sense(save_keyframe=True, save_main_keyframe=True, zone_label="CENTER_END")
 
             self.explore_stage = "soft_landing"
             self._soft_land(reason="Завершение бортового облёта клетки")
             _stop_video_recorder()
 
-            # 6. Экспорт 3D-модели + keyframes + видео + SHA-256 прямо на бортовую eMMC (outbox)
             self.explore_stage = "exporting_3d"
-            (run_dir / "frames_telemetry.json").write_text(
-                json.dumps(
-                    {
-                        "run_id": run_id,
-                        "sweep_mode": "full_cage_grid" if use_full_cage_grid else "vision_turn",
-                        "altitude_m": cfg["altitude_m"],
-                        "videos": recorded_videos,
-                        "keyframes": keyframes_meta,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            export_res = mapper.export_run(
-                run_dir,
-                run_id=run_id,
-                extra_meta={
-                    "autonomous_onboard": True,
-                    "sweep_mode": "full_cage_grid" if use_full_cage_grid else "vision_turn",
-                    "keyframes": len(keyframes_meta),
-                    "main_keyframes": main_key_idx,
-                    "videos": recorded_videos,
-                },
-            )
-            self.explore_last_export = export_res
+            _export_run_artifacts()
             self.explore_stage = "complete"
             self.mission_stage = "complete"
-            self._explore_log(
-                f"Бортовой экспорт завершён: {run_id} (OPT={len(keyframes_meta)}, MAIN={main_key_idx}, видео={list(recorded_videos.keys())})"
-            )
 
         except InterruptedError as exc:
             self.last_error = str(exc)
@@ -2976,6 +2953,8 @@ class DroneAgent:
                 elif st == "ARMED":
                     self.drone.disarm()
             finally:
+                # Гарантированный бортовой экспорт даже при раннем останове/ошибке!
+                _export_run_artifacts()
                 self.explore_active = False
                 self.set_led(0.0, 1.0, 0.0)
                 if self.mission_stage.startswith("explore_") or self.mission_stage in ("landing", "soft_landing"):

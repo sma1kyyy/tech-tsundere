@@ -102,6 +102,120 @@ body.has-task-window #leader-svg { opacity: 0 !important; }
 #hud-windows .hp-range { accent-color: var(--ink-2) !important; }
 #hud-windows .hp-viewport,
 #hud-windows .hp-orthomap-stage { background: #dad7d0 !important; }
+#hud-windows .hp-viewport img,
+#hud-windows .hp-cam-pane img { object-fit: contain !important; background: #14171c !important; }
+#hud-windows .hp-feed-hud > span,
+#hud-windows .hp-feed-tag {
+  background: rgba(18, 20, 24, 0.78) !important;
+  color: #f3f2ee !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+#hud-windows .hp-guard-pill,
+#hud-windows .hp-mini-tag {
+  background: #dcd8d0 !important;
+  color: var(--ink) !important;
+  border-color: var(--line-2) !important;
+}
+#hud-windows .hp-mini-tag.tag-orange { background: #e8ddd4 !important; color: #7c4223 !important; border-color: rgba(124, 66, 35, 0.35) !important; }
+#hud-windows .hp-mini-tag.tag-ok { background: #d5e2d7 !important; color: #2f5737 !important; border-color: rgba(47, 87, 55, 0.35) !important; }
+#hud-windows .hp-net-item {
+  background: #ece9e3 !important;
+  color: var(--ink) !important;
+  border: 1px solid #c9c4bb !important;
+  border-radius: 5px !important;
+  padding: 7px 9px !important;
+  transition: background-color 160ms ease, border-color 160ms ease !important;
+}
+#hud-windows .hp-net-item:hover { background: #f3f0ea !important; border-color: #9e988d !important; }
+#hud-windows .hp-net-item.is-selected,
+#hud-windows .hp-net-item.is-current {
+  background: #e1ddd4 !important;
+  border-color: #70695f !important;
+}
+#hud-windows .hp-net-ssid { color: var(--ink) !important; font-weight: 600 !important; }
+#hud-windows .hp-net-meta { color: var(--ink-2) !important; display: inline-flex; align-items: center; gap: 6px; }
+#hud-windows .hp-rssi-bar { width: 28px; height: 5px; background: #d2cec5; border-radius: 3px; overflow: hidden; display: inline-block; }
+#hud-windows .hp-rssi-bar > i { display: block; height: 100%; background: #5a6d5d; }
+#hud-windows .hp-pw-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+#hud-windows .hp-pw-wrap .hp-input {
+  padding-right: 34px !important;
+}
+#hud-windows .hp-pw-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  width: 26px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 4px;
+}
+#hud-windows .hp-pw-toggle:hover,
+#hud-windows .hp-pw-toggle.is-shown {
+  background: #dcd8d0;
+  color: var(--ink);
+}
+#hud-windows .hp-url-row,
+#hud-windows .hp-led-btn,
+#hud-windows .hp-sector-btn,
+#hud-windows .hp-gsd-card,
+#hud-windows .hp-thumb-card,
+#hud-windows .hp-log-terminal,
+#hud-windows .hp-det-card {
+  background: #ece9e3 !important;
+  color: var(--ink) !important;
+  border-color: #c9c4bb !important;
+}
+#hud-windows .hp-det-card.is-active,
+#hud-windows .hp-det-card:hover { background: #e1ddd4 !important; border-color: #70695f !important; }
+#hud-windows .hp-det-crop { background: #d9d6cf !important; overflow: hidden; border-radius: 4px; }
+#hud-windows .hp-det-crop img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#hud-windows .hp-det-title { color: var(--ink) !important; }
+#hud-windows .hp-det-coords { color: var(--ink-2) !important; font-size: 9.5px; display: flex; gap: 7px; flex-wrap: wrap; }
+#hud-windows .hp-sector-btn.is-selected { background: #cbc6bd !important; border-color: #70695f !important; color: var(--ink) !important; }
+#hud-windows .hp-dpad-xy .hp-btn,
+#hud-windows .hp-dpad-z .hp-btn { white-space: nowrap !important; font-size: 11px !important; padding: 8px 6px !important; }
+#hud-windows .hp-btn.is-key-down {
+  background: #6f685d !important;
+  color: #f7f5f0 !important;
+  transform: scale(0.97);
+}
+#hud-windows .hp-yolo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  background: #ece9e3;
+  border: 1px solid #c9c4bb;
+  border-radius: 6px;
+}
+#hud-windows .hp-yolo-bar-info {
+  font: 500 11px/1.3 var(--mono);
+  color: var(--ink-2);
+}
+#hud-windows .hp-orthomap-canvas {
+  width: 100% !important;
+  max-width: 440px;
+  margin: 0 auto;
+  aspect-ratio: 1 / 1;
+  background: #d9d6cf !important;
+  border-color: #c9c4bb !important;
+  border-radius: 4px;
+}
 #hud-windows .hp-blocker-line,
 #hud-windows .hp-blocker-line.tone-ok,
 #hud-windows .hp-blocker-line.tone-warn { color: var(--ink-2) !important; font: 500 12px/1.4 var(--sans) !important; }

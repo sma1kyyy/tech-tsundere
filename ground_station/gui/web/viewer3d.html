@@ -445,12 +445,20 @@ async function refreshRunsList() {
     const r = await fetch('/api/runs');
     const j = await r.json();
     const sel = document.getElementById('runSelect');
-    const opts = ['<option value="">Живое исследование (Live)</option>'];
-    for (const run of (j.runs || [])) {
-      if ((run.files || []).includes('cage_3d.json') || String(run.run).startsWith('explore_')) {
-        const s = run.run === currentRun ? 'selected' : '';
-        opts.push(`<option value="${run.run}" ${s}>${run.run}</option>`);
+    const runs3d = (j.runs || []).filter(
+      (run) => run.has_3d || (run.files || []).includes('cage_3d.json') || String(run.run).startsWith('explore_') || String(run.run).startsWith('team_')
+    );
+    if (!currentRun && !window.__userPickedLive3d) {
+      const preferred = runs3d.find((x) => x.run === 'team_full_cage_2026') || runs3d[0];
+      if (preferred) {
+        currentRun = preferred.run;
+        poll();
       }
+    }
+    const opts = ['<option value="">Живое исследование (Live)</option>'];
+    for (const run of runs3d) {
+      const s = run.run === currentRun ? 'selected' : '';
+      opts.push(`<option value="${run.run}" ${s}>${run.run}</option>`);
     }
     sel.innerHTML = opts.join('');
   } catch {}
@@ -472,6 +480,7 @@ async function poll() {
 
 document.getElementById('runSelect').addEventListener('change', (e) => {
   currentRun = e.target.value || '';
+  window.__userPickedLive3d = !currentRun;
   floorMat = null;
   poll();
 });

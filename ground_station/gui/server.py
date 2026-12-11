@@ -113,18 +113,32 @@ def list_runs(received_dir: Path) -> List[Dict[str, Any]]:
     for p in sorted(received_dir.iterdir(), reverse=True):
         if not p.is_dir() or p.name == "live_session":
             continue
+        has_mosaic = (
+            (p / "mosaic.jpg").is_file()
+            or (p / "floor_mosaic.jpg").is_file()
+            or (p / "mosaic_telemetry.jpg").is_file()
+        )
         has_artifacts = (
             (p / "run.json").is_file()
-            or (p / "mosaic.jpg").is_file()
+            or has_mosaic
             or (p / "detections.json").is_file()
             or any(p.glob("frame_*.jpg"))
         )
         if not has_artifacts:
             continue
+        items_count = 0
+        det_p = p / "detections.json"
+        if det_p.is_file():
+            try:
+                items_count = len(json.loads(det_p.read_text(encoding="utf-8")).get("items") or [])
+            except Exception:
+                items_count = 0
         runs.append({
             "run": p.name,
-            "has_mosaic": (p / "mosaic.jpg").is_file(),
-            "has_detections": (p / "detections.json").is_file(),
+            "has_mosaic": has_mosaic,
+            "has_detections": det_p.is_file(),
+            "has_3d": (p / "cage_3d.json").is_file(),
+            "items_count": items_count,
             "telemetry": summarize_telemetry(p),
         })
     return runs
@@ -138,10 +152,15 @@ def load_run_payload(received_dir: Path, run_name: str) -> Optional[Dict[str, An
     if not run_dir.is_dir() or run_dir.parent != received_root:
         return None
 
+    mosaic_file = (
+        "mosaic.jpg" if (run_dir / "mosaic.jpg").is_file()
+        else ("floor_mosaic.jpg" if (run_dir / "floor_mosaic.jpg").is_file()
+              else ("mosaic_telemetry.jpg" if (run_dir / "mosaic_telemetry.jpg").is_file() else ""))
+    )
     payload: Dict[str, Any] = {
         "run": run_name,
         "is_demo": False,
-        "mode": "mosaic" if (run_dir / "mosaic.jpg").is_file() else "frames",
+        "mode": "mosaic" if mosaic_file else "frames",
         "model": "не запускалась",
         "device": "—",
         "inference_ms_total": None,
@@ -155,11 +174,13 @@ def load_run_payload(received_dir: Path, run_name: str) -> Optional[Dict[str, An
         ("annotated", "annotated_map.jpg"),
         ("annotated_map", "annotated_map.jpg"),
         ("room_map", "room_map.jpg"),
-        ("mosaic", "mosaic.jpg"),
+        ("mosaic", mosaic_file or "mosaic.jpg"),
+        ("floor_mosaic", "floor_mosaic.jpg"),
         ("frame1", "frame_001.jpg"),
         ("frame_001", "frame_001.jpg"),
         ("opt1", "opt_001.jpg"),
         ("opt_001", "opt_001.jpg"),
+        ("wall_north", "wall_north.jpg"),
     )
     for key, fname in image_mappings:
         if (run_dir / fname).is_file():
@@ -658,6 +679,32 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self.send_error(404)
                 return
 
+            if path in ("/map", "/map/"):
+                q = parse_qs(urlparse(self.path).query)
+                run_q = (q.get("run") or [""])[0].strip()
+                runs_all = list_runs(received_root)
+                if not run_q and runs_all:
+                    best_r = next((r for r in runs_all if r.get("has_mosaic")), runs_all[0])
+                    run_q = str(best_r.get("run") or "")
+                img_u = f"/files/{run_q}/annotated_map.jpg" if (run_q and (received_root / run_q / "annotated_map.jpg").is_file()) else (f"/files/{run_q}/mosaic.jpg" if run_q else "/api/vision/live_mosaic.jpg")
+                html_map = (
+                    "<!doctype html><html lang='ru'><head><meta charset='utf-8'><title>Цундере · Сшитый ортофотоплан</title>"
+                    "<style>body{margin:0;background:#d5d2cb;color:#302e2a;font:14px/1.4 -apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;padding:18px;gap:12px}"
+                    "img{max-width:min(92vw,860px);max-height:80vh;border-radius:8px;box-shadow:0 12px 34px rgba(0,0,0,.15);background:#bcb8af}"
+                    ".bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}a{padding:7px 13px;background:#ece9e3;color:#302e2a;text-decoration:none;border-radius:6px;border:1px solid #c9c4bb;font-weight:500}</style></head><body>"
+                    f"<div class='bar'><b>Ортофотоплан: {run_q or 'живая сессия'}</b>"
+                    f"<a href='/'>← Станция</a><a href='/3d'>3D-сцена</a>"
+                    f"<a href='{img_u}' download>Скачать JPG</a>"
+                    f"<a href='/api/vision/export.geojson' download>GeoJSON</a><a href='/api/vision/export.csv' download>CSV</a></div>"
+                    f"<img src='{img_u}' alt='Stitched Floor Map'></body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html_map)))
+                self.end_headers()
+                self.wfile.write(html_map)
+                return
+
             if path.startswith(("/css/", "/js/", "/fonts/", "/vendor/", "/textures/", "/assets/")):
                 target = (WEB_DIR / path.lstrip("/")).resolve()
                 if WEB_DIR.resolve() in target.parents and target.is_file():
@@ -792,6 +839,20 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self._serve_mjpeg("opt")
                 return
 
+            if path == "/api/vision/live_mosaic.jpg":
+                raw_m = bridge.get_live_mosaic_jpeg()
+                if not raw_m:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self._send_cors()
+                self.send_header("Content-Length", str(len(raw_m)))
+                self.end_headers()
+                self.wfile.write(raw_m)
+                return
+
             if path == "/api/vision/export.geojson":
                 with bridge._map_lock:
                     items = list(bridge.live_map_items)
@@ -911,6 +972,10 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
                 elif path == "/api/sim/toggle":
                     self._send_json(bridge.toggle_simulator(bool(body.get("enabled", True))))
+
+                elif path == "/api/replay/config":
+                    res = bridge.configure_replay(str(body.get("source", "none")))
+                    self._send_json(res, 200 if res.get("ok") else 400)
 
                 elif path == "/api/relay/client":
                     res = bridge.configure_relay_client(
