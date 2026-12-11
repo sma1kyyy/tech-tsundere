@@ -830,7 +830,7 @@ export class DroneScene {
     this._lastNow = 0;
   }
 
-  init(canvasEl, callbacks = {}) {
+  init(canvasEl, callbacks = {}, context = null) {
     this.canvas = canvasEl;
     this.callbacks = { ...this.callbacks, ...callbacks };
 
@@ -841,6 +841,7 @@ export class DroneScene {
 
     const renderer = new THREE.WebGLRenderer({
       canvas: canvasEl,
+      context,
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',

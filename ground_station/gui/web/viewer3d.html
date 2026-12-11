@@ -58,6 +58,11 @@
   .scene-view { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
   #canvas3d { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
   #canvas3d:active { cursor: grabbing; }
+  .flat-view { display: none; }
+  .flat-view p { max-width: 34ch; margin: 0 0 16px; }
+  body.flat-map .scene-view { display: grid; grid-template: 1fr / 1fr; place-items: center; }
+  body.flat-map .flat-view { display: block; padding: 18px; text-align: center; }
+  body.flat-map :is(#canvas3d, .view-tools, .legend, .model-layers) { display: none; }
   .view-tools {
     position: absolute; top: 16px; left: 16px; display: flex; padding: 3px; align-items: stretch;
     border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
@@ -122,6 +127,10 @@
 
 <main class="scene-view" aria-label="Трёхмерная реконструкция">
   <canvas id="canvas3d" aria-label="Модель площадки с траекторией и находками"></canvas>
+  <div class="flat-view">
+    <p>Для объёмного вида нужен WebGL. Находки можно посмотреть на двухмерной карте.</p>
+    <a class="btn" id="flat-map-link" href="/?panel=map">Открыть карту находок</a>
+  </div>
   <div class="view-tools" role="group" aria-label="Ракурс модели">
     <button id="zoomOut" aria-label="Отдалить">−</button>
     <button id="zoomIn" aria-label="Приблизить">+</button>
@@ -166,7 +175,7 @@
     </div>
   </div>
 
-  <div>
+  <div class="model-layers">
     <div class="sec-title">Слои 3D-модели</div>
     <div class="toggles">
       <label><input type="checkbox" id="chkWalls" checked> Стены</label>
@@ -194,11 +203,23 @@
 
 <script type="module">
 import * as THREE from '/vendor/three.module.min.js';
+import { createSceneContext } from '/js/webgl_context.js';
 
 const canvas = document.getElementById('canvas3d');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setClearColor(0xe7eee6, 1);
+function createMapRenderer() {
+  const context = createSceneContext(canvas);
+  if (!context) return null;
+  try {
+    return new THREE.WebGLRenderer({ canvas, context });
+  } catch (error) {
+    console.warn('Не удалось открыть объёмную карту.', error);
+    return null;
+  }
+}
+const renderer = createMapRenderer();
+document.body.classList.toggle('flat-map', !renderer);
+renderer?.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer?.setClearColor(0xe7eee6, 1);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(46, 1, 0.05, 60);
@@ -247,8 +268,10 @@ function resizeViewport() {
   camera.updateProjectionMatrix();
   renderer.setSize(width, height, false);
 }
-new ResizeObserver(resizeViewport).observe(canvas);
-resizeViewport();
+if (renderer) {
+  new ResizeObserver(resizeViewport).observe(canvas);
+  resizeViewport();
+}
 
 // Группы 3D-сцены
 const rootGroup = new THREE.Group();
@@ -506,6 +529,10 @@ async function refreshRunsList() {
 }
 
 async function poll() {
+  if (!renderer) {
+    document.getElementById('flat-map-link').href = currentRun
+      ? `/map?run=${encodeURIComponent(currentRun)}` : '/?panel=map';
+  }
   try {
     const q = currentRun ? `?run=${encodeURIComponent(currentRun)}` : '';
     const [s3r, str] = await Promise.all([
@@ -513,7 +540,7 @@ async function poll() {
       fetch('/api/explore/status').then((r) => r.json()),
     ]);
     if (s3r && s3r.ok !== false) {
-      rebuildScene(s3r);
+      if (renderer) rebuildScene(s3r);
       updateUI(s3r, str);
     }
   } catch {}
@@ -565,7 +592,7 @@ refreshRunsList();
 poll();
 setInterval(poll, 1100);
 setInterval(refreshRunsList, 6000);
-animate();
+if (renderer) animate();
 </script>
 </body>
 </html>

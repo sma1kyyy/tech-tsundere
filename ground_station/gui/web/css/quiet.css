@@ -81,6 +81,34 @@
 #top-bar #btnToggleSimQuick, #top-bar #btnSync3D, #top-bar #btnReplayLanding { display: none; }
 [data-station-icon] { display: inline-flex; align-items: center; }
 
+.static-aircraft #stage {
+  background: radial-gradient(ellipse at 63% 45%, #fafcf6 4%, #e6eee6 68%, #d7e3da);
+}
+.static-aircraft :is(#webgl-canvas, #hotspot-badges, #leader-svg) { display: none; }
+.aircraft-poster {
+  position: absolute;
+  inset: var(--header-height) 4% var(--dock-height) 34%;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.aircraft-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 1150px;
+  max-height: 73%;
+  object-fit: contain;
+  filter: drop-shadow(0 20px 14px rgba(37, 67, 55, .13));
+}
+@media (min-width: 701px) {
+  .has-task-window .aircraft-poster { left: 3%; right: min(54%, 530px); }
+}
+@media (max-width: 700px) {
+  .aircraft-poster { inset: calc(var(--header-height) + 145px) 5% calc(var(--dock-height) + 30px); }
+  .aircraft-poster img { max-height: 100%; }
+}
+
 .aircraft-caption {
   position: absolute;
   inset: var(--header-height) auto var(--dock-height) 0;
@@ -429,6 +457,12 @@ body.has-task-window #leader-svg { opacity: 0 !important; }
   .aircraft-sensors { display: none; }
   .aircraft-heading h1 { font-size: 42px; }
   .aircraft-caption { padding-top: 18px; }
+}
+@media (max-width: 700px) and (max-height: 520px) and (orientation: landscape) {
+  .static-aircraft .aircraft-caption { width: 44%; background: none; }
+  .static-aircraft .aircraft-heading h1 { font-size: clamp(26px, 5vw, 36px); }
+  .static-aircraft .aircraft-poster { inset: var(--header-height) 3% var(--dock-height) 45%; }
+  .static-aircraft .orbit-hint { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

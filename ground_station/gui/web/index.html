@@ -9,13 +9,19 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="css/app.css">
-  <link rel="stylesheet" href="css/quiet.css?v=station-1">
+  <link rel="stylesheet" href="css/quiet.css?v=station-2">
 </head>
 <body>
 
   <!-- СЦЕНА 1 & 2: ИНТЕРАКТИВНЫЙ 3D-ВЬЮПОРТ (100vw x 100vh, Zero-UI Entry до касания опор) -->
   <div id="stage" class="stage">
     <canvas id="webgl-canvas" aria-label="Интерактивная 3D-модель БПЛА Геоскан Пионер Мини 2 на площадке 3x3x3 м"></canvas>
+
+    <template id="aircraft-poster-template">
+      <div class="aircraft-poster">
+        <img src="assets/pioneer-mini-2.webp" width="1266" height="669" alt="Пионер Мини 2 спереди и сбоку. Под корпусом видна передняя камера.">
+      </div>
+    </template>
 
     <!-- Диегетические 1px SVG-выноски и технические бейджи 6 узлов дрона -->
     <svg id="leader-svg" aria-hidden="true"></svg>
@@ -80,14 +86,14 @@
         <p>Геоскан</p>
         <h1 id="aircraft-title">Пионер <span>Мини 2</span></h1>
         <p class="aircraft-purpose">Съёмка участка и поиск мусора с воздуха.</p>
-        <a class="reconstruction-link" href="/3d"><span data-station-icon="layers"></span>3D-карта площадки</a>
+        <a class="reconstruction-link" href="/3d"><span data-station-icon="layers"></span><span class="reconstruction-label">3D-карта площадки</span></a>
       </div>
       <dl class="aircraft-sensors">
         <div><dt>Передняя камера</dt><dd>OV13B10</dd></div>
         <div><dt>Нижняя камера</dt><dd>OV9281</dd></div>
       </dl>
     </section>
-    <p class="orbit-hint"><span data-station-icon="sim"></span>Потяните, чтобы повернуть модель</p>
+    <p class="orbit-hint"><span data-station-icon="sim"></span><span class="orbit-instruction">Потяните, чтобы повернуть модель</span></p>
 
     <nav id="quick-dock" class="quick-dock" aria-label="Основные разделы станции">
       <button type="button" class="qd-item qd-reset is-active" id="btnResetCamera" title="Обзор · 0" aria-pressed="true">
@@ -144,7 +150,7 @@
     </div>
   </main>
 
-  <script type="module" src="js/app.js?v=station-1"></script>
+  <script type="module" src="js/app.js?v=station-2"></script>
   <script type="module" src="js/qr_links.js"></script>
 </body>
 </html>

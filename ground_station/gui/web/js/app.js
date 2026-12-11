@@ -1,4 +1,4 @@
-import { sceneController } from './scene.js?v=station-1';
+import { createSceneContext } from './webgl_context.js';
 import { store, Api } from './api.js?v=web-final-4';
 import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js?v=web-final-4';
 import { PANEL_ORDER, getWindowSpec, iconSvg } from './panels.js?v=station-1';
@@ -14,6 +14,7 @@ import { PANEL_ORDER, getWindowSpec, iconSvg } from './panels.js?v=station-1';
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
+let sceneController = null;
 let leaderOverlay = null;
 let windowManager = null;
 let lastToastIds = new Set();
@@ -24,7 +25,7 @@ let currentPollMs = 950;
 
 function applyCombinedExplode() {
   const effective = manualExplode;
-  sceneController.setScrollExplode(effective);
+  sceneController?.setScrollExplode(effective);
   const rng = $('#rngStageExplode');
   const lbl = $('#lblStageExplode');
   if (rng && document.activeElement !== rng) {
@@ -38,7 +39,7 @@ function applyCombinedExplode() {
 function openOrFocusNode(hotspotId) {
   if (!hotspotId || !HOTSPOT_META[hotspotId]) return;
   if (!windowManager.isOpen(hotspotId)) windowManager.closeAll();
-  sceneController.focusHotspot(hotspotId);
+  sceneController?.focusHotspot(hotspotId);
 
   if (windowManager.isOpen(hotspotId)) {
     windowManager.focusWindow(hotspotId);
@@ -57,7 +58,7 @@ function toggleNodeFromDock(hotspotId) {
   if (windowManager.isOpen(hotspotId)) {
     windowManager.closeWindow(hotspotId);
     const remaining = windowManager.getOpenIds();
-    sceneController.focusHotspot(remaining.length ? remaining[remaining.length - 1] : null);
+    sceneController?.focusHotspot(remaining.length ? remaining[remaining.length - 1] : null);
   } else {
     openOrFocusNode(hotspotId);
   }
@@ -207,8 +208,8 @@ function bindGlobalControls() {
   // Quick-Switch Dock buttons
   for (const btn of $$('.qd-item[data-hotspot]')) {
     const id = btn.getAttribute('data-hotspot');
-    btn.addEventListener('mouseenter', () => sceneController.setHoveredHotspot(id));
-    btn.addEventListener('mouseleave', () => sceneController.setHoveredHotspot(null));
+    btn.addEventListener('mouseenter', () => sceneController?.setHoveredHotspot(id));
+    btn.addEventListener('mouseleave', () => sceneController?.setHoveredHotspot(null));
     btn.addEventListener('click', () => {
       if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
       toggleNodeFromDock(id);
@@ -220,7 +221,7 @@ function bindGlobalControls() {
     resetBtn.addEventListener('click', () => {
       if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
       windowManager.closeAll();
-      sceneController.focusHotspot(null);
+      sceneController?.focusHotspot(null);
       syncQuickDockActive();
     });
   }
@@ -250,14 +251,14 @@ function bindGlobalControls() {
     syncBtn.addEventListener('click', () => {
       const next = !store.state.liveSync3D;
       store.patch({ liveSync3D: next });
-      sceneController.setLiveSync(next);
+      sceneController?.setLiveSync(next);
       store.toast(next ? 'Синхронизация 3D-дрона с телеметрией включена' : 'Синхронизация 3D-дрона отключена', 'info');
     });
   }
 
   // Replay Two-Stage Soft Landing
   const replayBtn = $('#btnReplayLanding');
-  if (replayBtn) {
+  if (sceneController && replayBtn) {
     replayBtn.addEventListener('click', () => {
       if (window.scrollY > 20) window.scrollTo({ top: 0, behavior: 'smooth' });
       document.body.classList.remove('is-landed');
@@ -293,7 +294,7 @@ function bindGlobalControls() {
         b.classList.toggle('is-active', b === btn);
       }
       document.body.classList.toggle('theme-cyclorama', theme === 'cyclorama');
-      sceneController.setTheme?.(theme);
+      sceneController?.setTheme?.(theme);
     });
   }
 
@@ -304,7 +305,7 @@ function bindGlobalControls() {
       for (const b of $$('[data-shell-skin]')) {
         b.classList.toggle('is-active', b === btn);
       }
-      sceneController.setShellSkin?.(skin);
+      sceneController?.setShellSkin?.(skin);
     });
   }
 
@@ -360,7 +361,7 @@ function bindGlobalControls() {
       manualExplode = 0;
       applyCombinedExplode();
       windowManager.closeAll();
-      sceneController.focusHotspot(null);
+      sceneController?.focusHotspot(null);
       syncQuickDockActive();
       return;
     }
@@ -445,31 +446,18 @@ function bindGlobalControls() {
   window.addEventListener('blur', () => clearKeyHighlights(null));
 }
 
-function bootstrap() {
-  const canvasEl = $('#webgl-canvas');
-  const svgEl = $('#leader-svg');
-  const badgesEl = $('#hotspot-badges');
-  const windowsEl = $('#hud-windows');
+async function initializeAircraftScene() {
+  const canvas = $('#webgl-canvas');
+  const context = createSceneContext(canvas);
+  if (!context) return;
 
-  leaderOverlay = new LeaderOverlay(svgEl, badgesEl, {
-    onHoverNode: (id) => sceneController.setHoveredHotspot(id),
-    onSelectNode: (id) => openOrFocusNode(id),
+  const { sceneController: aircraftScene } = await import('./scene.js?v=station-2');
+  leaderOverlay = new LeaderOverlay($('#leader-svg'), $('#hotspot-badges'), {
+    onHoverNode: (id) => aircraftScene.setHoveredHotspot(id),
+    onSelectNode: openOrFocusNode,
   });
   leaderOverlay.setVisible(false);
-
-  windowManager = new HudWindowManager(windowsEl, {
-    onFocusWindow: (id) => {
-      sceneController.focusHotspot(id);
-      syncQuickDockActive();
-    },
-    onCloseWindow: () => {
-      const openIds = windowManager.getOpenIds();
-      sceneController.focusHotspot(openIds.length ? openIds[openIds.length - 1] : null);
-      syncQuickDockActive();
-    },
-  });
-
-  sceneController.init(canvasEl, {
+  aircraftScene.init(canvas, {
     onLanded: () => {
       document.body.classList.add('is-landed');
       if ((window.scrollY || 0) <= window.innerHeight * 0.32) {
@@ -488,22 +476,61 @@ function bootstrap() {
           projectedNodes,
           store.state,
           windowManager.getOpenIds(),
-          sceneController.hoveredHotspot
+          aircraftScene.hoveredHotspot
         );
       }
     },
-  });
-
-  // If ?skip=1 bypassed landing choreography, reveal HUD immediately
-  if (sceneController.landed) {
+  }, context);
+  sceneController = aircraftScene;
+  if (aircraftScene.landed) {
     document.body.classList.add('is-landed');
     leaderOverlay.setVisible(true);
   }
+  if (new URLSearchParams(location.search).get('debug') === '1') {
+    window.__scene = aircraftScene;
+  }
+}
+
+function showAircraftPoster() {
+  $('#webgl-canvas').after($('#aircraft-poster-template').content.cloneNode(true));
+  document.body.classList.add('static-aircraft', 'is-landed');
+  $('.orbit-instruction').textContent = 'Статичный вид борта';
+  const mapLink = $('.reconstruction-link');
+  mapLink.href = '/?panel=map';
+  mapLink.querySelector('.reconstruction-label').textContent = 'Карта находок';
+  mapLink.addEventListener('click', (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openOrFocusNode('rk3576_core');
+    $('#quick-dock [data-hotspot="rk3576_core"]').focus();
+  });
+}
+
+async function bootstrap() {
+  windowManager = new HudWindowManager($('#hud-windows'), {
+    onFocusWindow: (id) => {
+      sceneController?.focusHotspot(id);
+      syncQuickDockActive();
+    },
+    onCloseWindow: () => {
+      const openIds = windowManager.getOpenIds();
+      sceneController?.focusHotspot(openIds.length ? openIds[openIds.length - 1] : null);
+      syncQuickDockActive();
+    },
+  });
+
+  try {
+    await initializeAircraftScene();
+  } catch (error) {
+    console.warn('Не удалось открыть 3D-сцену.', error);
+    leaderOverlay = null;
+  }
+  if (!sceneController) showAircraftPoster();
 
   store.subscribe((st) => {
     updateTopTelemetryBar(st);
     renderToasts(st);
-    sceneController.syncTelemetry(st);
+    sceneController?.syncTelemetry(st);
     windowManager.updateAll(st);
     const airborne = st?.drone?.fly_state === 'IN_SKY' || st?.drone?.fly_state === 'ARMED';
     const wantPoll = airborne ? 420 : 950;
@@ -515,6 +542,9 @@ function bootstrap() {
 
   bindGlobalControls();
   bindScrollChoreography();
+  if (new URLSearchParams(location.search).get('panel') === 'map') {
+    openOrFocusNode('rk3576_core');
+  }
 
   store.startPolling(950);
   store.refreshWifi(false);
@@ -522,17 +552,11 @@ function bootstrap() {
 
   /* Студийные настройки (тема сцены, цвет корпуса, CAD-разбор) убраны
      с главного экрана: открываются по ?studio=1 для отладки и демонстрации. */
-  if (/(^|[?&])studio=1/.test(location.search)) {
+  if (sceneController && /(^|[?&])studio=1/.test(location.search)) {
     const pod = $('#studio-pod');
     if (pod) pod.removeAttribute('hidden');
     document.body.classList.add('studio-open');
   }
-}
-
-/* Отладочный доступ к сцене: открывается только по ?debug=1,
-   нужен для проверки ракурсов, эффектов скана и наведения. */
-if (/(^|[?&])debug=1/.test(location.search)) {
-  window.__scene = sceneController;
 }
 
 bootstrap();
