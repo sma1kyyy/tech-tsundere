@@ -1369,6 +1369,7 @@ class DroneBridge:
                     and cur_st.get("nose_first_fix") is True
                     and cur_st.get("no_mpph264_conflict") is True
                     and cur_st.get("onboard_vision_explore") is True
+                    and cur_st.get("opt_yaw_control_fix") is True
                     and cur_st.get("main_shm_ready", True) is not False
                     and cur_st.get("opt_shm_ready", True) is not False
                 ):

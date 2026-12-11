@@ -1393,21 +1393,22 @@ function createMotorsFrontSpec() {
 
         <div class="hp-dpad-layout hp-mt-sm">
           <div class="hp-dpad-xy">
-            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,0,15">YAW -15°</button>
-            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="0.25,0,0,0">FWD +0.25</button>
-            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,0,-15">YAW +15°</button>
-            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="0,-0.25,0,0">LEFT 0.25</button>
+            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,0,25">Z · Влево ↶</button>
+            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="0.25,0,0,0">W · Вперёд</button>
+            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,0,-25">X · Вправо ↷</button>
+            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="0,-0.25,0,0">A · Влево</button>
             <button type="button" class="hp-btn hp-btn-xs mono hp-btn-warn" data-act="obstacle-brake">HOLD</button>
-            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="0,0.25,0,0">RIGHT 0.25</button>
+            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="0,0.25,0,0">D · Вправо</button>
             <span></span>
-            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="-0.25,0,0,0">BACK -0.25</button>
+            <button type="button" class="hp-btn hp-btn-xs mono hp-dpad-primary" data-nudge="-0.25,0,0,0">S · Назад</button>
             <span></span>
           </div>
           <div class="hp-dpad-z">
-            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,0.25,0">+Z +0.25 М</button>
-            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,-0.25,0">-Z -0.25 М</button>
+            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,0.20,0">Space ↑</button>
+            <button type="button" class="hp-btn hp-btn-xs mono" data-nudge="0,0,-0.20,0">Shift ↓</button>
           </div>
         </div>
+        <div class="hp-subnote hp-mt-xs">Клавиатура в полёте (RU/EN): WASD · Space вверх · Shift вниз · Z / X поворот на месте · Esc посадка</div>
       </div>
 
       <div class="hp-section">
@@ -3290,14 +3291,14 @@ function foldTaskSections(id, target) {
     if (label) button.textContent = label;
   });
   const nudges = {
-    '0,0,0,15': 'Повернуть ↶',
-    '0.25,0,0,0': 'Вперёд',
-    '0,0,0,-15': 'Повернуть ↷',
-    '0,-0.25,0,0': 'Влево',
-    '0,0.25,0,0': 'Вправо',
-    '-0.25,0,0,0': 'Назад',
-    '0,0,0.25,0': 'Выше',
-    '0,0,-0.25,0': 'Ниже',
+    '0,0,0,25': 'Z · Поворот ↶',
+    '0.25,0,0,0': 'W · Вперёд',
+    '0,0,0,-25': 'X · Поворот ↷',
+    '0,-0.25,0,0': 'A · Влево',
+    '0,0.25,0,0': 'D · Вправо',
+    '-0.25,0,0,0': 'S · Назад',
+    '0,0,0.20,0': 'Space · Выше',
+    '0,0,-0.20,0': 'Shift · Ниже',
   };
   panel.querySelectorAll('[data-nudge]').forEach((button) => {
     button.textContent = nudges[button.dataset.nudge] || button.textContent;

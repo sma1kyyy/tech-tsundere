@@ -365,29 +365,46 @@ function bindGlobalControls() {
       return;
     }
 
-    // Tactical WASD / Q / E / R / F micro-steps when airborne
-    const flyState = store.state?.drone?.fly_state || '';
-    if (flyState === 'IN_SKY' || flyState === 'ARMED') {
-      const k = e.key.toLowerCase();
-      const map = {
-        w: { fwd_m: 0.25, label: 'ВПЕРЁД +0.25 М' },
-        s: { fwd_m: -0.25, label: 'НАЗАД −0.25 М' },
-        a: { right_m: -0.25, label: 'ВЛЕВО −0.25 М' },
-        d: { right_m: 0.25, label: 'ВПРАВО +0.25 М' },
-        q: { yaw_deg: -30, label: 'КУРС −30°' },
-        e: { yaw_deg: 30, label: 'КУРС +30°' },
-        r: { up_m: 0.20, label: 'ВВЕРХ +0.20 М' },
-        f: { up_m: -0.20, label: 'ВНИЗ −0.20 М' },
-      };
-      if (map[k]) {
+    // Ручное управление с клавиатуры (физические коды клавиш — работают на RU и EN раскладках!):
+    // WASD — направление по курсу дрона, Space — вверх, Shift — вниз, Z/X — поворот на месте
+    const code = e.code || '';
+    const flightKeyMap = {
+      KeyW: { fwd_m: 0.25, label: 'W · Вперёд +0.25 м', cooldown: 280 },
+      KeyS: { fwd_m: -0.25, label: 'S · Назад −0.25 м', cooldown: 280 },
+      KeyA: { right_m: -0.25, label: 'A · Влево −0.25 м', cooldown: 280 },
+      KeyD: { right_m: 0.25, label: 'D · Вправо +0.25 м', cooldown: 280 },
+      Space: { up_m: 0.20, label: 'Space · Вверх +0.20 м', cooldown: 280 },
+      ShiftLeft: { up_m: -0.20, label: 'Shift · Вниз −0.20 м', cooldown: 280 },
+      ShiftRight: { up_m: -0.20, label: 'Shift · Вниз −0.20 м', cooldown: 280 },
+      KeyZ: { yaw_deg: 25, label: 'Z · Поворот влево +25°', cooldown: 650 },
+      KeyX: { yaw_deg: -25, label: 'X · Поворот вправо −25°', cooldown: 650 },
+    };
+    const binding = flightKeyMap[code];
+    if (binding) {
+      const flyState = store.state?.drone?.fly_state || '';
+      if (flyState === 'IN_SKY' || flyState === 'ARMED') {
         e.preventDefault();
+        if (e.repeat && (code === 'KeyZ' || code === 'KeyX')) return;
         const now = Date.now();
-        if (now - lastNudgeTs < 280) return;
+        if (now - lastNudgeTs < binding.cooldown) return;
         lastNudgeTs = now;
-        const { label, ...step } = map[k];
-        store.toast(`ШАГ [${k.toUpperCase()}]: ${label}`, 'info');
-        await Api.nudge(step);
+        const { label, cooldown: _cd, ...step } = binding;
+        store.toast(label, 'info');
+        try {
+          const res = await Api.nudge(step);
+          if (res && res.ok === false) {
+            store.toast(res.error || 'Команда сдвига отклонена', 'warn');
+          }
+        } catch (err) {
+          store.toast(err?.message || 'Ошибка отправки команды сдвига', 'error');
+        }
         await store.refreshState();
+      } else if (code !== 'ShiftLeft' && code !== 'ShiftRight' && code !== 'Space' && !e.repeat) {
+        const now = Date.now();
+        if (now - lastNudgeTs > 2200) {
+          lastNudgeTs = now;
+          store.toast('Для ручного управления сначала нажмите «Взлёт» в разделе «Поиск»', 'info');
+        }
       }
     }
   });

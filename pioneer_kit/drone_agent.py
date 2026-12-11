@@ -304,7 +304,8 @@ class DroneAgent:
         outbox_dir: Optional[Path] = None,
     ) -> None:
         self.stream_name = stream_name
-        self.target_fps = fps
+        self.target_fps = max(1, min(30, int(fps)))
+        self.opt_target_fps = max(1, min(10, self.target_fps))
         self.control_token = str(control_token).strip() if control_token else None
         self.vision_weights = str(vision_weights).strip() if vision_weights else ""
         self._custom_outbox_dir: Optional[Path] = Path(outbox_dir) if outbox_dir is not None else None
@@ -393,6 +394,9 @@ class DroneAgent:
         self.start_nose: Tuple[float, float] = (0.0, 0.0)
         self.yaw0 = 0.0
         self.cage_yaw0: Optional[float] = None
+        self._est_yaw_deg: float = 0.0
+        self._rotating_opt = threading.Event()
+        self._last_tele_gyro_ts: float = time.monotonic()
         self._tele_lock = threading.Lock()
         self.telemetry: Dict[str, Any] = {
             "fly_state": "UNKNOWN",
@@ -549,6 +553,7 @@ class DroneAgent:
         warned = False
         shm_warned = False
         fps_t0 = time.monotonic()
+        next_frame_at = 0.0
         while self._running:
             if self.camera is None:
                 if not self._is_camera_socket_ready("main"):
@@ -578,7 +583,11 @@ class DroneAgent:
                     time.sleep(2.0)
                     continue
             try:
+                wait_s = next_frame_at - time.monotonic()
+                if wait_s > 0:
+                    time.sleep(wait_s)
                 frame = self.camera.get_cv_frame(timeout=2.0)
+                next_frame_at = time.monotonic() + (1.0 / max(1, self.target_fps))
                 if frame is None:
                     continue
                 fail_streak = 0
@@ -635,6 +644,7 @@ class DroneAgent:
         warned = False
         shm_warned = False
         fps_t0 = time.monotonic()
+        next_frame_at = 0.0
         while self._running:
             if self.opt_camera is None:
                 if not self._is_camera_socket_ready("opt"):
@@ -667,7 +677,11 @@ class DroneAgent:
                     time.sleep(2.5)
                     continue
             try:
+                wait_s = next_frame_at - time.monotonic()
+                if wait_s > 0:
+                    time.sleep(wait_s)
                 frame = self.opt_camera.get_cv_frame(timeout=2.0)
+                next_frame_at = time.monotonic() + (1.0 / max(1, self.opt_target_fps))
                 if frame is None:
                     continue
                 fail_streak = 0
@@ -836,6 +850,91 @@ class DroneAgent:
             cached = str(self.telemetry.get("nav_system") or "UNKNOWN")
         return cached
 
+    def _read_gyro_z_rad_s(self) -> Optional[float]:
+        if not hasattr(self.drone, "get_gyro"):
+            return None
+        try:
+            g = finite_tuple(self.drone.get_gyro(), 3)
+            if g is not None:
+                return float(g[2])
+        except Exception:
+            pass
+        return None
+
+    def _effective_yaw_deg(self, nav_sys: Optional[str] = None) -> float:
+        raw_yaw = self.drone.get_local_yaw_lps()
+        lps_yaw = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else None
+        ns = nav_sys or str(self.telemetry.get("nav_system") or "UNKNOWN")
+        if ns == "OPT" and (lps_yaw is None or abs(lps_yaw) < 0.05):
+            return wrap_angle_deg(self._est_yaw_deg)
+        if lps_yaw is not None:
+            return wrap_angle_deg(lps_yaw)
+        return wrap_angle_deg(self.yaw0)
+
+    def _rotate_in_place_opt(self, delta_deg: float) -> float:
+        """
+        Физический разворот дрона на месте в режиме OPT через set_manual_speed_body_fixed(yaw_rate=...)
+        с замкнутым интегрированием гироскопа get_gyro()[2], ранним торможением (78%) и фиксацией точки.
+        """
+        delta = clamp(delta_deg, -NUDGE_STEP_YAW_MAX_DEG, NUDGE_STEP_YAW_MAX_DEG)
+        if abs(delta) < 1.0:
+            return 0.0
+        # Эмпирический масштаб гироскоп -> визуальный поворот OPT (проверено на Pioneer Mini 2)
+        gyro_scale = 1.22
+        rate_mag = 0.60  # рад/с (~34°/с, плавно и безопасно в пределах SDK <= 1.82 рад/с)
+        yaw_rate = math.copysign(rate_mag, delta)
+        stop_threshold = abs(delta) * 0.78
+        max_dur_s = max(0.30, min(2.2, abs(delta) / 18.0 + 0.35))
+
+        turned_deg = 0.0
+        start_yaw = self._est_yaw_deg
+        t0 = time.monotonic()
+        last_t = t0
+        self._rotating_opt.set()
+        try:
+            while time.monotonic() - t0 < max_dur_s:
+                self._check_safe(airborne=True)
+                now = time.monotonic()
+                dt = max(0.0, min(0.15, now - last_t))
+                last_t = now
+                gz = self._read_gyro_z_rad_s()
+                if gz is not None:
+                    turned_deg += math.degrees(gz) * dt * gyro_scale
+                    self._est_yaw_deg = wrap_angle_deg(start_yaw + turned_deg)
+                else:
+                    turned_deg += math.degrees(yaw_rate) * dt
+                    self._est_yaw_deg = wrap_angle_deg(start_yaw + turned_deg)
+                if abs(turned_deg) >= stop_threshold:
+                    break
+                self.drone.set_manual_speed_body_fixed(0.0, 0.0, 0.0, yaw_rate, interval=0.18)
+                self._last_manual_cmd_ts = now
+                time.sleep(0.04)
+        finally:
+            # Активное торможение нулевой скоростью + учёт выбега по гироскопу
+            for _ in range(5):
+                try:
+                    self.drone.set_manual_speed_body_fixed(0.0, 0.0, 0.0, 0.0, interval=0.15)
+                except Exception:
+                    pass
+                time.sleep(0.04)
+                now = time.monotonic()
+                dt = max(0.0, min(0.15, now - last_t))
+                last_t = now
+                gz = self._read_gyro_z_rad_s()
+                if gz is not None and abs(gz) > 0.02:
+                    turned_deg += math.degrees(gz) * dt * gyro_scale
+                    self._est_yaw_deg = wrap_angle_deg(start_yaw + turned_deg)
+            # Возвращаем удержание позиции в текущей точке, чтобы не было дрейфа после поворота
+            try:
+                p_hold = finite_tuple(self.drone.get_local_position_lps(), 3)
+                if p_hold is not None and enum_name(self.drone.get_fly_state()) == "IN_SKY":
+                    cy = self.cage_yaw0 if self.cage_yaw0 is not None else 0.0
+                    self.drone.go_to_local_point(p_hold[0], p_hold[1], p_hold[2], yaw=cy, time=1)
+            except Exception:
+                pass
+            self._rotating_opt.clear()
+        return turned_deg
+
     def _telemetry_loop(self) -> None:
         nav_refresh_t = 0.0
         nav_sys = "UNKNOWN"
@@ -859,6 +958,22 @@ class DroneAgent:
                 dist = self.drone.get_dist_sensor_data()
                 st = enum_name(self.drone.get_fly_state())
                 nav = enum_name(self.drone.get_nav_status_lps())
+
+                # Интегрируем реальный гироскоп по оси Z в режиме OPT, когда get_local_yaw_lps() залип на 0.0°
+                dt_g = max(0.0, min(0.6, now - self._last_tele_gyro_ts))
+                self._last_tele_gyro_ts = now
+                if st == "ON_LAND" and not self.mission_active and not self.explore_active and not self.manual_hover_active:
+                    self._est_yaw_deg = 0.0
+                elif nav_sys == "OPT" and st == "IN_SKY" and not self._rotating_opt.is_set():
+                    gz = self._read_gyro_z_rad_s()
+                    if gz is not None and abs(gz) > 0.025:
+                        self._est_yaw_deg = wrap_angle_deg(self._est_yaw_deg + math.degrees(gz) * dt_g * 1.22)
+
+                eff_yaw = (
+                    self._est_yaw_deg
+                    if (nav_sys == "OPT" and (yaw is None or abs(float(yaw)) < 0.05))
+                    else (float(yaw) if yaw is not None and math.isfinite(float(yaw)) else 0.0)
+                )
 
                 ori = None
                 if hasattr(self.drone, "get_orientation"):
@@ -901,7 +1016,7 @@ class DroneAgent:
                         "nose_position": nose_pos,
                         "orientation": [round(v, 2) for v in ori] if ori else None,
                         "velocity": [round(v, 3) for v in vel] if vel else None,
-                        "yaw_deg": round(float(yaw), 1) if yaw is not None and math.isfinite(float(yaw)) else 0.0,
+                        "yaw_deg": round(float(eff_yaw), 1),
                         "dist_m": round(float(dist), 3) if dist is not None and math.isfinite(float(dist)) else None,
                         "time": time.time(),
                     }
@@ -1090,6 +1205,7 @@ class DroneAgent:
             "servo_int_fix": True,
             "arbitrary_start_fix": True,
             "nose_first_fix": True,
+            "opt_yaw_control_fix": True,
             "agent_version": AGENT_VERSION,
             "logs": list(self.logs),
         }
@@ -1319,6 +1435,7 @@ class DroneAgent:
             raw_yaw = self.drone.get_local_yaw_lps()
             self.yaw0 = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else 0.0
             self.cage_yaw0 = self.yaw0
+            self._est_yaw_deg = self.yaw0
             sf, sr = self.start_nose
             sdx, sdy = nose_to_sdk_offset(sf, sr, self.cage_yaw0)
             self.cage_center = (self.home[0] - sdx, self.home[1] - sdy, ground_z)
@@ -1445,8 +1562,16 @@ class DroneAgent:
             if nav != "OK" or cur_pos is None:
                 raise RuntimeError(f"Нет надёжной навигации для сдвига: {nav}")
 
-            raw_yaw = self.drone.get_local_yaw_lps()
-            cur_yaw = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else self.yaw0
+            nav_sys = self._safe_get_nav_system()
+            use_opt_yaw_rate = (
+                nav_sys == "OPT"
+                and hasattr(self.drone, "set_manual_speed_body_fixed")
+            )
+            cur_yaw = self._effective_yaw_deg(nav_sys) if use_opt_yaw_rate else (
+                float(self.drone.get_local_yaw_lps())
+                if (self.drone.get_local_yaw_lps() is not None and math.isfinite(float(self.drone.get_local_yaw_lps())))
+                else self.yaw0
+            )
 
             if self.home is None:
                 dist = self.drone.get_dist_sensor_data()
@@ -1458,6 +1583,7 @@ class DroneAgent:
                 self.home = (cur_pos[0], cur_pos[1], ground_z)
                 self.yaw0 = cur_yaw
                 self.cage_yaw0 = cur_yaw
+                self._est_yaw_deg = cur_yaw
                 sf, sr = self.start_nose
                 sdx, sdy = nose_to_sdk_offset(sf, sr, self.cage_yaw0)
                 self.cage_center = (self.home[0] - sdx, self.home[1] - sdy, ground_z)
@@ -1467,7 +1593,7 @@ class DroneAgent:
                 cur_pos=(cur_pos[0], cur_pos[1], cur_pos[2]),
                 home=self.home,
                 cur_yaw_deg=cur_yaw,
-                yaw0_deg=self.yaw0,
+                yaw0_deg=cur_yaw if use_opt_yaw_rate else self.yaw0,
                 fwd_m=fwd_m,
                 right_m=right_m,
                 up_m=up_m,
@@ -1476,20 +1602,49 @@ class DroneAgent:
                 cage_yaw0_deg=cyaw,
             )
             tx, ty, tz = plan["target"]
-            self.yaw0 = plan["yaw0_deg"]
+            step = plan["step"]
             self._last_manual_cmd_ts = time.monotonic()
             self._manual_nudge_event.set()
             self._obstacle_brake_event.clear()
 
-            res = self.drone.go_to_local_point(tx, ty, tz, yaw=self.yaw0, time=2)
-            if res is False:
-                raise RuntimeError("Автопилот отклонил команду go_to_local_point")
+            turned_real = 0.0
+            has_trans = (abs(step["fwd_m"]) > 1e-3 or abs(step["right_m"]) > 1e-3 or abs(step["up_m"]) > 1e-3)
+            has_yaw = abs(step["yaw_deg"]) >= 1.0
 
-            step = plan["step"]
+            if use_opt_yaw_rate and has_yaw:
+                turned_real = self._rotate_in_place_opt(step["yaw_deg"])
+                self.yaw0 = self._est_yaw_deg
+                if has_trans:
+                    p_after = finite_tuple(self.drone.get_local_position_lps(), 3) or cur_pos
+                    plan = compute_nudge_target(
+                        cur_pos=(p_after[0], p_after[1], p_after[2]),
+                        home=self.home,
+                        cur_yaw_deg=self._est_yaw_deg,
+                        yaw0_deg=self._est_yaw_deg,
+                        fwd_m=fwd_m,
+                        right_m=right_m,
+                        up_m=up_m,
+                        yaw_deg=0.0,
+                        cage_center=self.cage_center,
+                        cage_yaw0_deg=cyaw,
+                    )
+                    tx, ty, tz = plan["target"]
+                    res = self.drone.go_to_local_point(tx, ty, tz, yaw=cyaw, time=1)
+                    if res is False:
+                        raise RuntimeError("Автопилот отклонил команду go_to_local_point")
+            else:
+                self.yaw0 = plan["yaw0_deg"]
+                cmd_yaw = cyaw if use_opt_yaw_rate else self.yaw0
+                cmd_time = 1 if use_opt_yaw_rate else 2
+                res = self.drone.go_to_local_point(tx, ty, tz, yaw=cmd_yaw, time=cmd_time)
+                if res is False:
+                    raise RuntimeError("Автопилот отклонил команду go_to_local_point")
+
             rel_t = plan["rel_target"]
+            extra_turn = f", fact_turn={turned_real:+.1f}°" if use_opt_yaw_rate and has_yaw else ""
             self.log(
                 f"Сдвиг: fwd={step['fwd_m']:+.2f}, right={step['right_m']:+.2f}, "
-                f"up={step['up_m']:+.2f}, yaw={step['yaw_deg']:+.1f}° -> "
+                f"up={step['up_m']:+.2f}, yaw={step['yaw_deg']:+.1f}°{extra_turn} -> "
                 f"rel=({rel_t[0]:+.2f}, {rel_t[1]:+.2f}, {rel_t[2]:.2f}), yaw0={self.yaw0:.1f}°"
             )
 
@@ -1766,6 +1921,7 @@ class DroneAgent:
             raw_yaw = self.drone.get_local_yaw_lps()
             self.yaw0 = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else 0.0
             self.cage_yaw0 = self.yaw0
+            self._est_yaw_deg = self.yaw0
             sf, sr = self.start_nose
             sdx, sdy = nose_to_sdk_offset(sf, sr, self.cage_yaw0)
             self.cage_center = (self.home[0] - sdx, self.home[1] - sdy, ground_z)
@@ -2410,6 +2566,7 @@ class DroneAgent:
             raw_yaw = self.drone.get_local_yaw_lps()
             self.yaw0 = float(raw_yaw) if (raw_yaw is not None and math.isfinite(float(raw_yaw))) else 0.0
             self.cage_yaw0 = self.yaw0
+            self._est_yaw_deg = self.yaw0
             self.cage_center = self.home
 
             tz = self.home[2] + cfg["altitude_m"]
@@ -3068,7 +3225,7 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--stream", default="MAIN")
-    parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--fps", type=int, default=15)
     parser.add_argument("--vision-weights", default="", help="Локальный путь к модели YOLO на борту (без интернета)")
     parser.add_argument("--control-token-file", type=Path, default=None, help="Файл с Bearer-токеном для POST-команд")
     args = parser.parse_args()
