@@ -1,0 +1,325 @@
+{
+  "model": "best_int8_openvino_model",
+  "execution": "Mac CPU after landing, not onboard",
+  "detections": [
+    {
+      "frame": "center",
+      "class": "trash",
+      "confidence": 0.6089,
+      "bbox_xyxy": [
+        406.0,
+        550.0,
+        515.0,
+        629.0
+      ]
+    },
+    {
+      "frame": "center",
+      "class": "trash",
+      "confidence": 0.4434,
+      "bbox_xyxy": [
+        882.0,
+        271.125,
+        982.0,
+        352.875
+      ]
+    },
+    {
+      "frame": "center",
+      "class": "trash",
+      "confidence": 0.3633,
+      "bbox_xyxy": [
+        690.0,
+        631.25,
+        770.0,
+        720.75
+      ]
+    },
+    {
+      "frame": "center_final",
+      "class": "trash",
+      "confidence": 0.7085,
+      "bbox_xyxy": [
+        404.625,
+        238.125,
+        516.375,
+        320.875
+      ]
+    },
+    {
+      "frame": "center_final",
+      "class": "trash",
+      "confidence": 0.5776,
+      "bbox_xyxy": [
+        865.5,
+        0.0,
+        948.5,
+        60.625
+      ]
+    },
+    {
+      "frame": "center_final",
+      "class": "trash",
+      "confidence": 0.5098,
+      "bbox_xyxy": [
+        664.5,
+        321.0,
+        750.5,
+        409.0
+      ]
+    },
+    {
+      "frame": "center_final",
+      "class": "trash",
+      "confidence": 0.416,
+      "bbox_xyxy": [
+        1002.0,
+        623.25,
+        1160.0,
+        792.75
+      ]
+    },
+    {
+      "frame": "center_final",
+      "class": "trash",
+      "confidence": 0.3733,
+      "bbox_xyxy": [
+        951.25,
+        583.75,
+        1024.75,
+        664.25
+      ]
+    },
+    {
+      "frame": "east",
+      "class": "trash",
+      "confidence": 0.6543,
+      "bbox_xyxy": [
+        580.0,
+        626.5,
+        686.0,
+        709.5
+      ]
+    },
+    {
+      "frame": "east",
+      "class": "trash",
+      "confidence": 0.5259,
+      "bbox_xyxy": [
+        1049.5,
+        362.0,
+        1134.5,
+        439.0
+      ]
+    },
+    {
+      "frame": "northeast",
+      "class": "trash",
+      "confidence": 0.5986,
+      "bbox_xyxy": [
+        478.5,
+        0.0,
+        594.5,
+        120.25
+      ]
+    },
+    {
+      "frame": "northeast",
+      "class": "trash",
+      "confidence": 0.5605,
+      "bbox_xyxy": [
+        850.75,
+        553.25,
+        967.25,
+        638.75
+      ]
+    },
+    {
+      "frame": "northeast",
+      "class": "trash",
+      "confidence": 0.4966,
+      "bbox_xyxy": [
+        0.25,
+        590.25,
+        111.25,
+        717.75
+      ]
+    },
+    {
+      "frame": "northeast",
+      "class": "trash",
+      "confidence": 0.4307,
+      "bbox_xyxy": [
+        1124.0,
+        635.0,
+        1202.0,
+        721.0
+      ]
+    },
+    {
+      "frame": "northwest",
+      "class": "trash",
+      "confidence": 0.6577,
+      "bbox_xyxy": [
+        827.5,
+        15.375,
+        946.5,
+        97.625
+      ]
+    },
+    {
+      "frame": "northwest",
+      "class": "trash",
+      "confidence": 0.4736,
+      "bbox_xyxy": [
+        503.5,
+        577.0,
+        625.5,
+        707.0
+      ]
+    },
+    {
+      "frame": "northwest",
+      "class": "trash",
+      "confidence": 0.4214,
+      "bbox_xyxy": [
+        354.5,
+        478.0,
+        470.5,
+        615.0
+      ]
+    },
+    {
+      "frame": "southeast",
+      "class": "trash",
+      "confidence": 0.5449,
+      "bbox_xyxy": [
+        152.0,
+        572.5,
+        263.25,
+        648.5
+      ]
+    },
+    {
+      "frame": "southeast",
+      "class": "trash",
+      "confidence": 0.5103,
+      "bbox_xyxy": [
+        613.0,
+        306.5,
+        708.0,
+        380.5
+      ]
+    },
+    {
+      "frame": "southeast",
+      "class": "trash",
+      "confidence": 0.4729,
+      "bbox_xyxy": [
+        429.0,
+        647.5,
+        513.5,
+        733.5
+      ]
+    },
+    {
+      "frame": "southwest",
+      "class": "trash",
+      "confidence": 0.7344,
+      "bbox_xyxy": [
+        575.75,
+        437.0,
+        712.25,
+        584.0
+      ]
+    },
+    {
+      "frame": "southwest",
+      "class": "trash",
+      "confidence": 0.5688,
+      "bbox_xyxy": [
+        1024.5,
+        444.5,
+        1139.5,
+        557.5
+      ]
+    },
+    {
+      "frame": "southwest",
+      "class": "trash",
+      "confidence": 0.4207,
+      "bbox_xyxy": [
+        765.0,
+        180.75,
+        930.0,
+        365.25
+      ]
+    },
+    {
+      "frame": "southwest",
+      "class": "trash",
+      "confidence": 0.3667,
+      "bbox_xyxy": [
+        721.5,
+        159.5,
+        782.5,
+        235.0
+      ]
+    },
+    {
+      "frame": "west",
+      "class": "trash",
+      "confidence": 0.7334,
+      "bbox_xyxy": [
+        809.5,
+        406.75,
+        944.5,
+        549.25
+      ]
+    },
+    {
+      "frame": "west",
+      "class": "trash",
+      "confidence": 0.6279,
+      "bbox_xyxy": [
+        57.5,
+        315.0,
+        186.25,
+        437.0
+      ]
+    },
+    {
+      "frame": "west",
+      "class": "trash",
+      "confidence": 0.3735,
+      "bbox_xyxy": [
+        998.25,
+        154.875,
+        1155.75,
+        332.125
+      ]
+    },
+    {
+      "frame": "west",
+      "class": "trash",
+      "confidence": 0.3245,
+      "bbox_xyxy": [
+        1244.0,
+        429.25,
+        1280.0,
+        508.75
+      ]
+    },
+    {
+      "frame": "west",
+      "class": "trash",
+      "confidence": 0.3159,
+      "bbox_xyxy": [
+        944.25,
+        123.625,
+        1013.75,
+        200.375
+      ]
+    }
+  ]
+}
