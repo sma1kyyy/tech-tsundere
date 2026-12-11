@@ -2486,6 +2486,9 @@ expect {{
 
                     self._stream_connected = self._main_connected or self._opt_connected
 
+                # The 3D demo does not need to encode two JPEG streams at
+                # display rate while nobody has the camera panel open.
+                target_dt = 0.4 if (self.sim_enabled and time.monotonic() - self._last_stream_view_ts > 4.0) else 0.054
                 elapsed = time.monotonic() - t0
                 if elapsed < target_dt:
                     time.sleep(target_dt - elapsed)
