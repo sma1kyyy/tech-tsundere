@@ -45,6 +45,7 @@ MAX_Z_GUARD_M = 2.20
 ZONE_MAX_OFFSET_M = 0.60
 START_MAX_OFFSET_M = 0.85
 MIN_TAKEOFF_BATTERY_V = 7.42
+NAV_STABLE_BEFORE_TAKEOFF_S = 10.0
 SOFT_LAND_STAGE_Z_M = 0.55
 SOFT_LAND_SPEED_MPS = 0.25
 CRUISE_SPEED_MPS = 0.25
@@ -67,6 +68,7 @@ NUDGE_HOME_Z_MIN_M = 0.65
 NUDGE_HOME_Z_MAX_M = 2.00
 
 OUTBOX = Path.home() / "workspace" / "pioneer_kit" / "outbox"
+OPERATOR_UI = Path(__file__).with_name("operator.html")
 
 
 def enum_name(val: Any) -> str:
@@ -308,7 +310,9 @@ class DroneAgent:
     ) -> None:
         self.stream_name = stream_name
         self.control_token = control_token
-        self.target_fps = fps
+        self.target_fps = max(1, min(30, int(fps)))
+        self.opt_target_fps = min(8, self.target_fps)
+        self._nav_ok_since: Optional[float] = None
         self._running = True
 
         self._last_ground_alert_ts = 0.0
@@ -553,6 +557,7 @@ class DroneAgent:
         warned = False
         shm_warned = False
         fps_t0 = time.monotonic()
+        next_frame_at = 0.0
         while self._running:
             if self.camera is None:
                 if not self._is_camera_socket_ready("main"):
@@ -582,7 +587,11 @@ class DroneAgent:
                     time.sleep(2.0)
                     continue
             try:
+                wait_s = next_frame_at - time.monotonic()
+                if wait_s > 0:
+                    time.sleep(wait_s)
                 frame = self.camera.get_cv_frame(timeout=2.0)
+                next_frame_at = time.monotonic() + 1.0 / self.target_fps
                 if frame is None:
                     continue
                 fail_streak = 0
@@ -639,6 +648,7 @@ class DroneAgent:
         warned = False
         shm_warned = False
         fps_t0 = time.monotonic()
+        next_frame_at = 0.0
         while self._running:
             if self.opt_camera is None:
                 if not self._is_camera_socket_ready("opt"):
@@ -671,7 +681,11 @@ class DroneAgent:
                     time.sleep(2.5)
                     continue
             try:
+                wait_s = next_frame_at - time.monotonic()
+                if wait_s > 0:
+                    time.sleep(wait_s)
                 frame = self.opt_camera.get_cv_frame(timeout=2.0)
+                next_frame_at = time.monotonic() + 1.0 / self.opt_target_fps
                 if frame is None:
                     continue
                 fail_streak = 0
@@ -903,6 +917,11 @@ class DroneAgent:
                     nose_pos = [round(sf, 3), round(sr, 3), 0.03]
 
                 with self._tele_lock:
+                    if nav == "OK" and nav_sys in ("OPT", "LPS") and pos is not None:
+                        if self._nav_ok_since is None:
+                            self._nav_ok_since = time.monotonic()
+                    else:
+                        self._nav_ok_since = None
                     self.telemetry = {
                         "fly_state": st,
                         "battery_v": bv,
@@ -983,12 +1002,24 @@ class DroneAgent:
 
         if self._mission_active:
             blockers.append("Выполняется активная миссия")
+        if tele.get("fly_state") != "ON_LAND":
+            blockers.append("Дрон не подтверждён на земле")
+        if bv is None:
+            blockers.append("Нет показания напряжения АКБ")
         if bv is not None and bv < MIN_TAKEOFF_BATTERY_V:
             blockers.append(f"Низкий заряд АКБ ({bv:.2f} В < {MIN_TAKEOFF_BATTERY_V:.2f} В)")
+        if nav_sys not in ("OPT", "LPS"):
+            blockers.append(f"Неизвестный источник навигации: {nav_sys}")
         if nav_status != "OK":
             blockers.append(
                 f"Оптический поток {nav_sys}: {nav_status} (нужен текстурный/освещённый пол под нижней камерой)"
             )
+        if tele.get("position") is None:
+            blockers.append("Нет координат от автопилота")
+        with self._tele_lock:
+            nav_ok_since = self._nav_ok_since
+        if nav_ok_since is None or time.monotonic() - nav_ok_since < NAV_STABLE_BEFORE_TAKEOFF_S:
+            blockers.append(f"Навигация должна быть стабильной {NAV_STABLE_BEFORE_TAKEOFF_S:.0f} с")
         if not self.camera_ok and not self.opt_camera_ok:
             blockers.append("Обе камеры (MAIN и OPT) ещё не отдают кадры")
         return (len(blockers) == 0, blockers)
@@ -1000,6 +1031,11 @@ class DroneAgent:
         """
         with self._tele_lock:
             tele_snap = dict(self.telemetry)
+            nav_ok_since = self._nav_ok_since
+        if nav_ok_since is None or time.monotonic() - nav_ok_since < NAV_STABLE_BEFORE_TAKEOFF_S:
+            err_msg = f"Навигация должна быть стабильной {NAV_STABLE_BEFORE_TAKEOFF_S:.0f} с до ARM"
+            self.last_error = err_msg
+            return {"ok": False, "error": err_msg}
         tele_nav_sys = str(tele_snap.get("nav_system") or "").strip()
         tele_nav_st = str(tele_snap.get("nav_status") or "").strip()
 
@@ -1076,8 +1112,10 @@ class DroneAgent:
             "servo_holds": self.servo_holds,
             "camera_ok": self.camera_ok,
             "camera_fps": self.camera_fps,
+            "camera_target_fps": self.target_fps,
             "opt_camera_ok": self.opt_camera_ok,
             "opt_camera_fps": self.opt_camera_fps,
+            "opt_camera_target_fps": self.opt_target_fps,
             "no_mpph264_conflict": True,
             "main_shm_ready": self._is_camera_socket_ready("main"),
             "opt_shm_ready": self._is_camera_socket_ready("opt"),
@@ -2050,7 +2088,19 @@ def make_handler(agent: DroneAgent):
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path == "/status":
+            if path in ("/", "/operator"):
+                try:
+                    raw = OPERATOR_UI.read_bytes()
+                except OSError:
+                    self.send_error(404, "Operator UI is not installed")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            elif path == "/status":
                 self._send_json(agent.get_status())
             elif path == "/vision/status":
                 self._send_json(agent.onboard_vision.status() if agent.onboard_vision else {"enabled": False})
@@ -2183,7 +2233,7 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--stream", default="MAIN")
-    parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--fps", type=int, default=12, help="Maximum MAIN JPEG frames per second; OPT is capped at 8")
     parser.add_argument("--vision-weights", help="Local pretrained trash model on the drone; no download")
     parser.add_argument("--vision-calibration", help="Measured OPT camera intrinsics and orientation JSON")
     parser.add_argument("--vision-device", default="auto", help="Inference device supported by the installed runtime")

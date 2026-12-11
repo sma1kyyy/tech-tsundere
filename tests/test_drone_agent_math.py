@@ -350,6 +350,7 @@ class TestAgentMissionHoverAndHTTP(unittest.TestCase):
     def test_zone_mission_with_90deg_yaw_dualcam_and_soft_land(self) -> None:
         drone = FakePioneer(yaw_deg=90.0)
         agent = da.DroneAgent(_drone=drone, _start_threads=False)
+        agent._nav_ok_since = time.monotonic() - da.NAV_STABLE_BEFORE_TAKEOFF_S
         agent._latest_main_jpeg = b"\xff\xd8MAIN_JPEG\xff\xd9"
         agent._latest_opt_jpeg = b"\xff\xd8OPT_JPEG\xff\xd9"
 
@@ -398,6 +399,7 @@ class TestAgentMissionHoverAndHTTP(unittest.TestCase):
         # Дрон поставлен у входа сзади-слева (-0.55, -0.50), курс OPT повёрнут на +90° CCW
         drone = FakePioneer(yaw_deg=90.0)
         agent = da.DroneAgent(_drone=drone, _start_threads=False)
+        agent._nav_ok_since = time.monotonic() - da.NAV_STABLE_BEFORE_TAKEOFF_S
         agent._latest_main_jpeg = b"\xff\xd8MAIN_JPEG\xff\xd9"
         agent._latest_opt_jpeg = b"\xff\xd8OPT_JPEG\xff\xd9"
 
@@ -464,6 +466,7 @@ class TestAgentMissionHoverAndHTTP(unittest.TestCase):
     def test_manual_takeoff_nudge_and_watchdog_soft_land(self) -> None:
         drone = FakePioneer(yaw_deg=0.0)
         agent = da.DroneAgent(_drone=drone, _start_threads=False)
+        agent._nav_ok_since = time.monotonic() - da.NAV_STABLE_BEFORE_TAKEOFF_S
         agent.manual_hover_timeout_s = 0.45  # Ускоренный таймаут для быстрого теста
 
         res = agent.manual_takeoff(altitude_m=1.20)

@@ -119,6 +119,32 @@ class TestOnboardVision(unittest.TestCase):
             server.server_close()
             agent.close()
 
+    def test_takeoff_waits_for_stable_navigation(self):
+        drone = FakePioneer()
+        agent = DroneAgent(_drone=drone, _start_threads=False)
+        result = agent.manual_takeoff()
+        self.assertFalse(result["ok"])
+        self.assertIn("стабильной", result["error"])
+        self.assertEqual(drone.arm_calls, 0)
+        agent.close()
+
+    def test_operator_page_is_served_locally(self):
+        agent = DroneAgent(_drone=FakePioneer(), _start_threads=False)
+        server = ReusableHTTPServer(("127.0.0.1", 0), make_handler(agent))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=2)
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn(b"/flight/nudge", response.read())
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            agent.close()
+
     def test_agent_serves_map_generated_onboard(self):
         with tempfile.TemporaryDirectory() as temp:
             weights = Path(temp) / "trash.rknn"
