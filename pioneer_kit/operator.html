@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Пионер · Управление</title>
+  <style>
+    :root{font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:#e8e9e9;background:#101415}
+    *{box-sizing:border-box}body{margin:0}button,input{font:inherit}button{cursor:pointer}
+    header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid #303738}
+    h1{font-size:17px;font-weight:600;margin:0}h2{font-size:14px;font-weight:600;margin:0 0 14px}
+    main{max-width:1220px;margin:auto;padding:20px;display:grid;grid-template-columns:minmax(0,1.8fr) minmax(270px,1fr);gap:20px}
+    section{background:#1a2021;border:1px solid #303738;border-radius:12px;padding:18px;min-width:0}
+    .video{aspect-ratio:3/2;background:#090c0d;display:grid;place-items:center;overflow:hidden;border-radius:8px;color:#8d989a}
+    .video img{width:100%;height:100%;object-fit:contain}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .row.between{justify-content:space-between}.stack{display:grid;gap:16px}
+    button,.link{background:#293132;border:1px solid #485153;border-radius:8px;color:#e8e9e9;padding:9px 13px;text-decoration:none}
+    button:hover,.link:hover{background:#343e40}button:disabled{opacity:.42;cursor:not-allowed}
+    button.active{background:#415154;border-color:#789096}.danger{color:#ffd9d5;border-color:#745651}
+    .muted{color:#a1acad}.small{font-size:12px}.status{display:flex;gap:8px;align-items:center}
+    .dot{width:8px;height:8px;border-radius:50%;background:#a85047}.dot.ok{background:#83b79d}
+    dl{display:grid;grid-template-columns:1fr auto;gap:9px;margin:0}dt{color:#a1acad}dd{margin:0;font-variant-numeric:tabular-nums}
+    .controls{display:grid;grid-template-columns:repeat(3,50px);gap:7px;justify-content:center;margin:15px 0}
+    .controls button{height:46px;padding:0}.controls .blank{visibility:hidden}
+    #message{min-height:22px;color:#cbd2d3}#blockers{margin:0;padding-left:18px;color:#d9b8a8}
+    input{background:#101415;border:1px solid #485153;border-radius:8px;color:#e8e9e9;padding:9px;width:100%}
+    @media(max-width:760px){main{grid-template-columns:1fr;padding:12px;gap:12px}header{padding:15px}section{padding:15px}}
+  </style>
+</head>
+<body>
+  <header><h1>Пионер</h1><div class="status"><span id="dot" class="dot"></span><span id="connection">Нет связи</span></div></header>
+  <main>
+    <div class="stack">
+      <section>
+        <div class="row between"><h2>Камера</h2><div class="row"><button id="mainCam" class="active">Передняя</button><button id="optCam">Нижняя</button></div></div>
+        <div class="video"><img id="video" alt="Поток камеры" hidden><span id="videoHint">Ожидание камеры</span></div>
+      </section>
+      <section>
+        <div class="row between"><h2>Карта находок</h2><a id="mapDownload" class="link" href="/vision/map.geojson" download="trash-map.geojson">Скачать GeoJSON</a></div>
+        <p id="vision" class="muted">Распознавание не проверено</p>
+      </section>
+    </div>
+    <div class="stack">
+      <section>
+        <h2>Состояние</h2>
+        <dl><dt>Полёт</dt><dd id="flight">—</dd><dt>Навигация</dt><dd id="nav">—</dd><dt>АКБ</dt><dd id="battery">—</dd><dt>Температура АКБ</dt><dd id="temp">—</dd><dt>Камеры</dt><dd id="cameras">—</dd></dl>
+        <p id="message" role="status" aria-live="polite"></p>
+        <ul id="blockers" class="small"></ul>
+      </section>
+      <section>
+        <h2>Ручной полёт</h2>
+        <div class="row"><button id="takeoff" disabled>Взлететь</button><button id="land" class="danger">Посадить</button></div>
+        <p class="muted small">Короткие шаги по 0,2 м. Каждый шаг требует отдельного нажатия.</p>
+        <div class="controls">
+          <span class="blank"></span><button data-move='{"fwd_m":0.2}' aria-label="Вперёд">↑</button><span class="blank"></span>
+          <button data-move='{"right_m":-0.2}' aria-label="Влево">←</button><button data-move='{"up_m":0.15}' aria-label="Выше">+</button><button data-move='{"right_m":0.2}' aria-label="Вправо">→</button>
+          <span class="blank"></span><button data-move='{"fwd_m":-0.2}' aria-label="Назад">↓</button><button data-move='{"up_m":-0.15}' aria-label="Ниже">−</button>
+        </div>
+        <label class="small muted" for="token">Ключ управления, если настроен</label>
+        <input id="token" type="password" autocomplete="off" placeholder="Не сохраняется в браузере">
+      </section>
+    </div>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    let status = null, camera = 'main', busy = false;
+    const show = message => { $('message').textContent = message; };
+    const setCamera = name => {
+      camera = name;
+      $('mainCam').classList.toggle('active', name === 'main');
+      $('optCam').classList.toggle('active', name === 'opt');
+      $('video').src = '/stream/' + name + '.mjpeg';
+      $('video').hidden = false;
+      $('videoHint').hidden = true;
+    };
+    $('video').onerror = () => { $('video').hidden = true; $('videoHint').hidden = false; };
+    $('mainCam').onclick = () => setCamera('main');
+    $('optCam').onclick = () => setCamera('opt');
+    async function command(path, body = {}) {
+      if (busy) return;
+      busy = true;
+      try {
+        const headers = {'Content-Type':'application/json'};
+        if ($('token').value) headers.Authorization = 'Bearer ' + $('token').value;
+        const response = await fetch(path, {method:'POST',headers,body:JSON.stringify(body)});
+        const result = await response.json();
+        if (!response.ok || result.ok === false) throw new Error(result.error || 'Команда отклонена');
+        show(result.message || 'Команда принята');
+      } catch (error) { show(error.message); }
+      finally { busy = false; await refresh(); }
+    }
+    $('takeoff').onclick = () => {
+      if (!status || !status.preflight_ready || status.fly_state !== 'ON_LAND') return;
+      if (confirm('Пилот рядом и зона свободна? Взлёт на 1 м.')) command('/flight/takeoff',{altitude_m:1});
+    };
+    $('land').onclick = () => command('/land');
+    document.querySelectorAll('[data-move]').forEach(button => button.onclick = () => {
+      if (status?.fly_state === 'IN_SKY' && status?.manual_hover_active) command('/flight/nudge',JSON.parse(button.dataset.move));
+    });
+    async function refresh() {
+      try {
+        const response = await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(2500)});
+        if (!response.ok) throw new Error('Нет ответа');
+        status = await response.json();
+        $('dot').classList.add('ok'); $('connection').textContent = 'Связь есть';
+        $('flight').textContent = status.fly_state || '—';
+        $('nav').textContent = (status.nav_system || '—') + ' · ' + (status.nav_status || '—');
+        $('battery').textContent = status.battery_v == null ? '—' : status.battery_v.toFixed(2) + ' В';
+        $('temp').textContent = status.battery_temp_c == null ? '—' : status.battery_temp_c + ' °C';
+        $('cameras').textContent = (status.camera_ok ? 'передняя' : '—') + ' / ' + (status.opt_camera_ok ? 'нижняя' : '—');
+        $('takeoff').disabled = !status.preflight_ready || status.fly_state !== 'ON_LAND';
+        document.querySelectorAll('[data-move]').forEach(b => b.disabled = status.fly_state !== 'IN_SKY' || !status.manual_hover_active);
+        $('blockers').replaceChildren(...(status.preflight_blockers || []).map(x => {const li=document.createElement('li');li.textContent=x;return li;}));
+        const vision = status.onboard_vision;
+        $('vision').textContent = vision?.enabled ? 'Локальное распознавание: активно' : 'Локальное распознавание не настроено';
+      } catch (_) {
+        status = null; $('dot').classList.remove('ok'); $('connection').textContent = 'Нет связи';
+        $('takeoff').disabled = true;
+        document.querySelectorAll('[data-move]').forEach(b => b.disabled = true);
+      }
+    }
+    setCamera('main'); refresh(); setInterval(refresh, 1500);
+  </script>
+</body>
+</html>
