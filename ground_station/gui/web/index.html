@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0B0E13">
-  <title>TECH-TSUNDERE // ГЕОСКАН ПИОНЕР МИНИ 2 — АВТОНОМНАЯ СТАНЦИЯ УПРАВЛЕНИЯ И КАРТОГРАФИРОВАНИЯ</title>
-  <meta name="description" content="Интерактивная 3D-станция управления БПЛА Геоскан Пионер Мини 2: двухкамерный тракт OV13B10 + OV9281, сервоподвес 2.5 Гц, инференс Ultralytics YOLO26x, двухступенчатая мягкая посадка и картографирование мусора.">
+  <meta name="theme-color" content="#d5d2cb">
+  <title>Пионер Мини 2 — полёт и карта находок</title>
+  <meta name="description" content="Подключение дрона, управление полётом, поиск мусора и карта находок.">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="css/app.css">
-<link rel="stylesheet" href="css/v5.css">
+  <link rel="stylesheet" href="css/quiet.css">
 </head>
 <body>
 
@@ -27,7 +27,7 @@
         <span class="tb-pulse" id="tbPulse"></span>
         <div class="tb-ident">
           <span class="tb-code">TECH-TSUNDERE // КОМАНДА «ЦУНДЕРЕ»</span>
-          <span class="tb-model">ГЕОСКАН ПИОНЕР МИНИ 2<span class="tb-sub"> · RK3576</span></span>
+          <span class="tb-model">Пионер Мини 2<span class="tb-sub"> · RK3576</span></span>
         </div>
       </div>
 
@@ -35,14 +35,15 @@
       <div class="tb-telemetry">
         <div class="tb-cell">
           <span class="tb-k">РЕЖИМ</span>
-          <span class="tb-v" id="tbMode">STANDBY</span>
+          <span class="tb-v" id="tbMode">Нет связи</span>
         </div>
       </div>
 
       <div class="tb-actions">
-        <button type="button" id="btnToggleSimQuick" class="tb-btn" title="Включить/выключить встроенный двухкамерный 3D-симулятор">
+        <button type="button" id="btnAbout" class="tb-btn" aria-expanded="false" aria-controls="architecture-showcase">О проекте</button>
+        <button type="button" id="btnToggleSimQuick" class="tb-btn" title="Режим демо">
           <span class="tb-dot" id="tbSimDot"></span>
-          <span>СИМУЛЯТОР</span>
+          <span>Демо</span>
         </button>
         <button type="button" id="btnSync3D" class="tb-btn is-active" title="Синхронизировать 3D-модель на сцене с живой телеметрией полёта">
           <span>SYNC 3D</span>
@@ -50,8 +51,8 @@
         <button type="button" id="btnReplayLanding" class="tb-btn" title="Повторить кинематографичную двухступенчатую посадку">
           <span>ПОВТОР</span>
         </button>
-        <button type="button" id="btnEmergencySoftLand" class="tb-btn tb-btn-danger" title="Двухступенчатая мягкая посадка без дизарма в воздухе (горячая клавиша Esc)">
-          <span>ПОСАДКА<span class="tb-sub"> [ESC]</span></span>
+        <button type="button" id="btnEmergencySoftLand" class="tb-btn tb-btn-danger" title="Посадить дрон · Esc">
+          <span>Посадка<span class="tb-sub"> [Esc]</span></span>
         </button>
       </div>
     </header>
@@ -88,21 +89,24 @@
     <!-- НИЖНИЙ ДОК: только то, что нужно по задаче (поиск и картографирование мусора).
          Остальные узлы (связь, надир-камера, телеметрия) доступны прямо на дроне: наведение → карточка. -->
     <nav id="quick-dock" class="quick-dock" aria-label="Основные разделы станции">
-      <button type="button" class="qd-item" data-hotspot="cam_main" title="Курсовая камера и сервоподвес: ручное управление (Клавиша 2)">
+      <button type="button" class="qd-item" data-hotspot="power_link" title="Подключение к дрону и проверка связи">
+        <span class="qd-lbl">Связь</span>
+      </button>
+      <button type="button" class="qd-item" data-hotspot="cam_main" title="Камера · 2">
         <span class="qd-key">02</span>
-        <span class="qd-lbl">КАМЕРА</span>
+        <span class="qd-lbl">Камера</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="motors_front" title="Автоматический поиск мусора и нейросеть YOLO26 (Клавиша 4)">
+      <button type="button" class="qd-item" data-hotspot="motors_front" title="Полёт и поиск · 4">
         <span class="qd-key">04</span>
-        <span class="qd-lbl">ПОИСК</span>
+        <span class="qd-lbl">Поиск</span>
       </button>
-      <button type="button" class="qd-item" data-hotspot="rk3576_core" title="Карта находок, ортофотоплан и экспорт GeoJSON (Клавиша 6)">
+      <button type="button" class="qd-item" data-hotspot="rk3576_core" title="Карта · 6">
         <span class="qd-key">06</span>
-        <span class="qd-lbl">КАРТА</span>
+        <span class="qd-lbl">Карта</span>
       </button>
-      <button type="button" class="qd-item qd-reset" id="btnResetCamera" title="Сбросить ракурс камеры и свернуть окна">
+      <button type="button" class="qd-item qd-reset" id="btnResetCamera" title="Обзор · 0">
         <span class="qd-key">00</span>
-        <span class="qd-lbl">ОБЗОР</span>
+        <span class="qd-lbl">Обзор</span>
       </button>
     </nav>
   </div>
@@ -115,134 +119,11 @@
 
   <!-- ПРОДУКТОВАЯ И ИНЖЕНЕРНАЯ БАЗА АРХИТЕКТУРЫ (Scroll-Driven 3D Exploded View) -->
   <main id="architecture-showcase" class="arch-showcase">
-    <div class="arch-spacer" aria-hidden="true"></div>
-
     <div class="arch-container">
-      <header class="arch-hero">
-        <div class="arch-eyebrow">ТЕХНОЛОГИЧЕСКИЙ СУВЕРЕНИТЕТ 2026 // БЕСПИЛОТНЫЕ ТЕХНОЛОГИИ // КОМАНДА «ЦУНДЕРЕ»</div>
-        <h1 class="arch-title">ОБНАРУЖЕНИЕ И КАРТОГРАФИРОВАНИЕ<br>МУСОРА В ЗАКРЫТОМ КОНТУРЕ</h1>
-        <p class="arch-lede">
-          Автономный аппаратно-программный комплекс на базе БПЛА «Геоскан Пионер Мини 2» для инспекции защищённого полигона 3.0 × 3.0 × 3.0 м без спутниковой навигации GPS. Разделение ролей двух бортовых камер, кинематика полёта строго передом и асинхронный детектор Ultralytics YOLO26x формируют верифицируемую GeoJSON-карту находок в реальном времени.
-        </p>
-
-        <div class="arch-kpi-grid">
-          <div class="arch-kpi">
-            <span class="arch-kpi-val">57.5</span>
-            <span class="arch-kpi-lbl">mAP50-95 ULTRALYTICS YOLO26x (NMS-FREE + STAL)</span>
-          </div>
-          <div class="arch-kpi">
-            <span class="arch-kpi-val">2 КАМЕРЫ</span>
-            <span class="arch-kpi-lbl">OV13B10 (+10° КУРС) + OV9281 (−90° НАДИР) ПАРАЛЛЕЛЬНО</span>
-          </div>
-          <div class="arch-kpi">
-            <span class="arch-kpi-val">6 TOPS</span>
-            <span class="arch-kpi-lbl">БОРТОВОЙ ВЫЧИСЛИТЕЛЬ ROCKCHIP RK3576 · 8 ЯДЕР ARM64</span>
-          </div>
-          <div class="arch-kpi">
-            <span class="arch-kpi-val">0.55 М</span>
-            <span class="arch-kpi-lbl">СТУПЕНЬ ВЫРАВНИВАНИЯ ДВУХСТУПЕНЧАТОЙ МЯГКОЙ ПОСАДКИ</span>
-          </div>
-        </div>
-      </header>
-
-      <!-- 01 // АППАРАТНЫЙ ТРАКТ -->
-      <section class="arch-section" data-explode="0.35">
-        <div class="arch-sec-meta">
-          <span class="arch-sec-num">01 // HARDWARE</span>
-          <span class="arch-sec-sub">PIONEER MINI 2 · RK3576 · V4L2 SHM PIPELINE</span>
-        </div>
-        <div class="arch-sec-body">
-          <h2>БЕСКОНФЛИКТНЫЙ ДВУХКАМЕРНЫЙ ТРАКТ И УДЕРЖАНИЕ СЕРВОПОДВЕСА 2.5 ГЦ</h2>
-          <p>
-            Бортовой вычислитель Rockchip RK3576 под управлением PioneerOS (Ubuntu 24.04 ARM64, <span class="mono">pioneer_sdk2 0.16.1</span>) разделяет видеопотоки через GStreamer shared-memory сокеты <span class="mono">/tmp/maincamera</span> и <span class="mono">/tmp/optcamera</span>. Отказ от публикации вторичного RTSP-потока на борту освобождает аппаратный H.264-энкодер <span class="mono">mpph264enc</span> исключительно для сервиса оптического потока <span class="mono">motion-opt.service</span>, гарантируя стабильный статус <span class="mono">OPT: OK</span>.
-          </p>
-
-          <!-- Интерактивная техническая SVG-схема конвейера -->
-          <div class="arch-diagram">
-            <svg viewBox="0 0 865 176" class="arch-svg" aria-label="Схема двухкамерного тракта Pioneer Mini 2">
-              <rect x="10" y="18" width="175" height="58" class="svg-box"/>
-              <text x="24" y="42" class="svg-t-acc">OV13B10 · 13 MP</text>
-              <text x="24" y="61" class="svg-t-sub">/dev/video44 · 1080×720</text>
-
-              <rect x="10" y="100" width="175" height="58" class="svg-box"/>
-              <text x="24" y="124" class="svg-t-cyan">OV9281 · GLOBAL SHUTTER</text>
-              <text x="24" y="143" class="svg-t-sub">/dev/video47 · 1280×800 −90°</text>
-
-              <line x1="185" y1="47" x2="245" y2="47" class="svg-line"/>
-              <line x1="185" y1="129" x2="245" y2="129" class="svg-line"/>
-
-              <rect x="245" y="18" width="185" height="58" class="svg-box"/>
-              <text x="259" y="42" class="svg-t-main">/tmp/maincamera (SHM)</text>
-              <text x="259" y="61" class="svg-t-sub">Серво +10° курс · 2.5 Гц int</text>
-
-              <rect x="245" y="100" width="185" height="58" class="svg-box"/>
-              <text x="259" y="124" class="svg-t-main">/tmp/optcamera (SHM)</text>
-              <text x="259" y="143" class="svg-t-sub">motion-opt mpph264enc + HTTP</text>
-
-              <line x1="430" y1="47" x2="495" y2="88" class="svg-line"/>
-              <line x1="430" y1="129" x2="495" y2="88" class="svg-line"/>
-
-              <rect x="495" y="34" width="356" height="108" class="svg-box svg-box-hi"/>
-              <text x="513" y="62" class="svg-t-acc">DRONE_AGENT (:8866) → UPLINK RELAY (12 ГЦ)</text>
-              <text x="513" y="86" class="svg-t-main">YOLO26x (CUDA / INT8 OpenVINO) · CameraModel</text>
-              <text x="513" y="108" class="svg-t-sub">MAIN: Радар сетки · OPT: Spatial NMS 0.28 м → GeoJSON</text>
-              <text x="513" y="128" class="svg-t-sub">VI5300 ToF лазерный контроль высоты Z ≤ 2.20 м</text>
-            </svg>
-          </div>
-
-          <div class="arch-spec-table">
-            <div class="arch-spec-row"><span>ВЫЧИСЛИТЕЛЬНЫЙ МОДУЛЬ</span><b>Rockchip RK3576 (8× ARM64, 4 ГБ RAM, NPU 6 TOPS, 32 ГБ eMMC)</b></div>
-            <div class="arch-spec-row"><span>КУРСОВАЯ КАМЕРА MAIN</span><b>OmniVision OV13B10 · 1080×720 · 1-осевой сервоподвес −80°..+30° (+10° горизонт)</b></div>
-            <div class="arch-spec-row"><span>СКАНЕР НАДИРА OPT</span><b>OmniVision OV9281 · 1280×800 Global Shutter · строго −90° вниз + оптический поток</b></div>
-            <div class="arch-spec-row"><span>ВЫСОТОМЕР И УДЕРЖАНИЕ</span><b>Лазерный ToF VI5300 (до 4 м) + ServoPriority.HIGH heartbeat каждые 0.40 с</b></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 02 // НЕЙРОСЕТЬ И МАТЕМАТИКА ПРОЕКЦИИ -->
-      <section class="arch-section" data-explode="0.70">
-        <div class="arch-sec-meta">
-          <span class="arch-sec-num">02 // VISION & GIS</span>
-          <span class="arch-sec-sub">ULTRALYTICS YOLO26x · CAMERAMODEL · SIFT + RANSAC</span>
-        </div>
-        <div class="arch-sec-body">
-          <h2>ДЕТЕКЦИЯ МЕЛКИХ ФРАКЦИЙ И ПРОСТРАНСТВЕННАЯ ДЕДУПЛИКАЦИЯ SPATIAL NMS</h2>
-          <p>
-            Асинхронный контур машинного зрения использует архитектуру <span class="mono">Ultralytics YOLO26x</span> (55.7 млн параметров, 193.9 GFLOPs, 57.5 mAP50-95, NMS-free инференс без DFL с механизмом <span class="mono">STAL</span> для малоразмерных объектов) и дообученный профиль <span class="mono">INT8 OpenVINO</span> для целевых классов полигона.
-          </p>
-          <p>
-            Проекционная модель <span class="mono">CameraModel</span> переводит пиксельные координаты <span class="mono">(u, v)</span> нижней камеры <span class="mono">OPT (−90°)</span> в метрические смещения пола клетки с учётом текущей высоты лазера <span class="mono">VI5300 ToF</span> и угла курса <span class="mono">yaw_deg − yaw0_deg</span>. Повторные наблюдения одного объекта при пролёте соседних секторов объединяются фильтром <span class="mono">Spatial NMS (R = 0.28 м)</span> с взвешенным уточнением координат, а пакетный контур <span class="mono">stitch.py</span> формирует бесшовный ортофотоплан <span class="mono">mosaic.jpg</span> методом <span class="mono">SIFT + RANSAC</span> с feather-блендингом.
-          </p>
-        </div>
-      </section>
-
-      <!-- 03 // КИНЕМАТИКА FLU И ОБЛАЧНЫЙ КОНТУР -->
-      <section class="arch-section" data-explode="1.0">
-        <div class="arch-sec-meta">
-          <span class="arch-sec-num">03 // KINEMATICS</span>
-          <span class="arch-sec-sub">TURN-THEN-FLY FLU · ARBITRARY LAUNCH · TAILSCALE RELAY</span>
-        </div>
-        <div class="arch-sec-body">
-          <h2>ПОЛЁТ СТРОГО ПЕРЕДОМ ИЗ ЛЮБОЙ ТОЧКИ КЛЕТКИ И ДВУХСТУПЕНЧАТАЯ ПОСАДКА</h2>
-          <p>
-            Оператор может разместить БПЛА в любой точке внутри клетки <span class="mono">3.0 × 3.0 м</span>: после взлёта и стабилизации оптического потока агент фиксирует истинный центр полигона <span class="mono">cage_center</span> и базовый курс стенок <span class="mono">yaw0</span>. Перед каждым горизонтальным перелётом между зонами алгоритм <span class="mono">_turn_and_fly_to</span> сначала разворачивает дрон на месте носом (курсовой камерой <span class="mono">MAIN +10°</span>) к следующей точке, полностью исключая слепой полёт боком в защитную сетку.
-          </p>
-          <p>
-            Любое завершение маршрута, срабатывание геофенсинга <span class="mono">±1.05 м</span> или нажатие клавиши <span class="mono">Esc</span> выполняет исключительно двухступенчатую мягкую посадку: плавное снижение со скоростью <span class="mono">0.25 м/с</span> до высоты <span class="mono">0.55 м</span>, выравнивание горизонта в течение <span class="mono">0.7 с</span> и финальное приземление <span class="mono">LAND</span> до статуса <span class="mono">ON_LAND</span> со строгим аппаратным запретом <span class="mono">disarm()</span> в воздухе.
-          </p>
-
-          <footer class="arch-footer">
-            <div class="arch-foot-left">
-              <span class="mono">TECH-TSUNDERE · GEOSCAN PIONEER MINI 2 · MIT LICENSE</span>
-            </div>
-            <div class="arch-foot-links">
-              <a href="#stage" class="arch-link" id="btnBackToStage">ВЕРНУТЬСЯ К 3D-СТАНЦИИ ↑</a>
-              <a href="/legacy" class="arch-link">КЛАССИЧЕСКИЙ ИНТЕРФЕЙС (/LEGACY)</a>
-              <a href="/api/health" target="_blank" rel="noopener" class="arch-link">API HEALTH JSON</a>
-            </div>
-          </footer>
-        </div>
-      </section>
+      <p class="about-label">О проекте</p>
+      <h1>Дрон помогает найти мусор и отметить его на карте.</h1>
+      <p>Подключите дрон, летайте вручную или запустите маршрут. Камеры передают изображение, а найденные объекты появляются на карте. Результат можно скачать в GeoJSON или CSV.</p>
+      <a href="#stage" id="btnBackToStage" class="about-back">Вернуться к дрону</a>
     </div>
   </main>
 

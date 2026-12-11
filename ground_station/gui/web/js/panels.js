@@ -18,39 +18,39 @@ export const PANEL_ORDER = [
 export const PANEL_META = {
   power_link: {
     index: '01',
-    code: 'NODE 01 · СВЯЗЬ',
+    code: 'NODE 01 · PWR/LINK',
     shortLabel: 'СВЯЗЬ',
     title: 'СВЯЗЬ И ПОДКЛЮЧЕНИЕ',
   },
   cam_main: {
     index: '02',
-    code: 'NODE 02 · КАМЕРА',
+    code: 'NODE 02 · OV13B10',
     shortLabel: 'MAIN КАМЕРА',
-    title: 'КАМЕРА И ПОДВЕС',
+    title: 'КАМЕРА MAIN + СЕРВОПОДВЕС',
   },
   cam_opt: {
     index: '03',
-    code: 'NODE 03 · НАДИР',
+    code: 'NODE 03 · OV9281/VI5300',
     shortLabel: 'OPT НАДИР',
-    title: 'НАДИРНАЯ КАМЕРА',
+    title: 'КАМЕРА OPT (НАДИР -90° + TOF VI5300)',
   },
   motors_front: {
     index: '04',
-    code: 'NODE 04 · ПОЛЁТ',
+    code: 'NODE 04 · PROPULSION/AI',
     shortLabel: 'ПОЛЁТ И ИИ',
-    title: 'ПОЛЁТ И МИССИЯ',
+    title: 'УПРАВЛЕНИЕ ПОЛЁТОМ, МИССИЯ И ИИ',
   },
   motors_rear: {
     index: '05',
-    code: 'NODE 05 · ТЕЛЕМЕТРИЯ',
+    code: 'NODE 05 · 6-DOF/CAGE',
     shortLabel: '6-DOF РАДАР',
-    title: 'ТЕЛЕМЕТРИЯ ПОЛЁТА',
+    title: 'ТЕЛЕМЕТРИЯ 6-DOF, ГЕОФЕНСИНГ 3×3×3 М И АРХИВ',
   },
   rk3576_core: {
     index: '06',
-    code: 'NODE 06 · КАРТА',
+    code: 'NODE 06 · RK3576 NPU',
     shortLabel: 'КАРТА МУСОРА',
-    title: 'КАРТА НАХОДОК',
+    title: 'КАРТА МУСОРА И ОРТОФОТОПЛАН',
   },
 };
 
@@ -358,7 +358,7 @@ function createPowerLinkSpec({ sceneController } = {}) {
     <div class="hud-panel" data-panel="power_link">
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">01.A // ТЕЛЕМЕТРИЯ И БОРТ</span>
+          <span class="hp-sec-tag">01.A // КАНАЛ ТЕЛЕМЕТРИИ И БОРТ</span>
           <span class="hp-badge" data-bind="mode-badge">OFFLINE</span>
         </div>
         <div class="hp-kv-grid">
@@ -375,14 +375,14 @@ function createPowerLinkSpec({ sceneController } = {}) {
           <span class="hp-chk" data-chk="nav_opt">NAV OPT</span>
           <span class="hp-chk" data-chk="cameras">CAMERAS</span>
         </div>
-        <div class="hp-blocker-line mono" data-bind="preflight-blocker">ОЖИДАНИЕ ТЕЛЕМЕТРИИ...</div>
+        <div class="hp-blocker-line" data-bind="preflight-blocker">Ожидание дрона</div>
       </div>
 
       <div class="hp-section">
         <div class="hp-row-between">
           <div>
-            <div class="hp-sec-tag">01.B // 3D-СИМУЛЯТОР</div>
-            <div class="hp-subnote">Стенд 3×3×3 м · курсовая и надирная камеры</div>
+            <div class="hp-sec-tag">01.B // ВСТРОЕННЫЙ 3D-СИМУЛЯТОР</div>
+            <div class="hp-subnote">Двухкамерный стенд клетки 3.0×3.0×3.0 м (MAIN + OPT -90°)</div>
           </div>
           <button type="button" class="hp-btn hp-btn-accent" data-act="toggle-sim">
             ${iconSvg('sim')} <span data-bind="sim-btn-label">ВКЛЮЧИТЬ 3D-SIM</span>
@@ -392,13 +392,13 @@ function createPowerLinkSpec({ sceneController } = {}) {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">01.C // СЕТИ WI-FI И SSH</span>
+          <span class="hp-sec-tag">01.C // РАДАР СЕТЕЙ WI-FI (PMINI2-*) &amp; SSH</span>
           <button type="button" class="hp-btn hp-btn-xs" data-act="scan-wifi">
             ${iconSvg('wifi')} <span>СКАНИРОВАТЬ</span>
           </button>
         </div>
         <div class="hp-net-list" data-role="wifi-list">
-          <div class="hp-empty mono">НЕТ СЕТЕЙ · НАЖМИТЕ «СКАНИРОВАТЬ»</div>
+          <div class="hp-empty mono">НАЖМИТЕ «СКАНИРОВАТЬ» ДЛЯ ПОИСКА PMINI2-*</div>
         </div>
         <div class="hp-form-grid">
           <label class="hp-field">
@@ -427,7 +427,7 @@ function createPowerLinkSpec({ sceneController } = {}) {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">01.D // ПОЛЕВОЙ РЕТРАНСЛЯТОР</span>
+          <span class="hp-sec-tag">01.D // ПОЛЕВОЙ РЕТРАНСЛЯТОР TAILSCALE / LTE</span>
           <span class="hp-badge" data-bind="relay-badge">IDLE</span>
         </div>
         <div class="hp-inline-form">
@@ -439,7 +439,7 @@ function createPowerLinkSpec({ sceneController } = {}) {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">01.E // RGB-ИНДИКАТОР БОРТА</span>
+          <span class="hp-sec-tag">01.E // ТЕСТ БОРТОВОГО RGB-ИНДИКАТОРА</span>
           <span class="mono hp-muted" data-bind="led-readout">RGB(232, 93, 36)</span>
         </div>
         <div class="hp-led-strip" data-role="led-strip">
@@ -460,11 +460,12 @@ function createPowerLinkSpec({ sceneController } = {}) {
     const sig = JSON.stringify([currentSsid, networks.map((n) => [n.ssid || n.name, n.rssi ?? n.signal])]);
     if (sig === lastNetsSig) return;
     lastNetsSig = sig;
-    if (!networks.length) {
-      box.innerHTML = '<div class="hp-empty mono">СЕТИ WI-FI НЕ ОБНАРУЖЕНЫ · ПРОВЕРЬТЕ АДАПТЕР</div>';
+    const droneNetworks = networks.filter((n) => /PMINI2|GEOSCAN|PIONEER/i.test(n.ssid || n.name || ''));
+    if (!droneNetworks.length) {
+      box.innerHTML = '<div class="hp-empty">Дрон не найден. Можно ввести имя сети вручную.</div>';
       return;
     }
-    const sorted = [...networks].sort((a, b) => {
+    const sorted = [...droneNetworks].sort((a, b) => {
       const da = /PMINI2|GEOSCAN|PIONEER/i.test(a.ssid || a.name || '') ? 1 : 0;
       const db = /PMINI2|GEOSCAN|PIONEER/i.test(b.ssid || b.name || '') ? 1 : 0;
       if (da !== db) return db - da;
@@ -524,10 +525,10 @@ function createPowerLinkSpec({ sceneController } = {}) {
     const relay = getRelay(st);
 
     const modeMap = {
-      direct: ['DIRECT', 'tone-ok'],
-      relay: ['CLOUD RELAY', 'tone-cyan'],
-      simulator: ['3D SIMULATOR', 'tone-orange'],
-      offline: ['OFFLINE', 'tone-crit'],
+      direct: ['Подключён', 'tone-ok'],
+      relay: ['Удалённо', 'tone-cyan'],
+      simulator: ['Демо', 'tone-muted'],
+      offline: ['Нет связи', 'tone-crit'],
     };
     const [modeLabel, modeTone] = modeMap[mode] || [mode.toUpperCase(), 'tone-muted'];
     const badge = root.querySelector('[data-bind="mode-badge"]');
@@ -539,8 +540,8 @@ function createPowerLinkSpec({ sceneController } = {}) {
     setText(root, '[data-bind="channel-mode"]', modeLabel);
     const host = st?.host || '10.42.0.1';
     const reachable = Boolean(drone || wifi?.drone_reachable);
-    setText(root, '[data-bind="agent-endpoint"]', `${host}:8866 · ${reachable ? 'ONLINE' : 'NO_LINK'}`);
-    setText(root, '[data-bind="wifi-ssid"]', wifi?.ssid || (simOn ? 'SIM_VIRTUAL_BUS' : 'НЕ ПОДКЛЮЧЕНО'));
+    setText(root, '[data-bind="agent-endpoint"]', `${host}:8866 · ${reachable ? 'доступен' : 'нет связи'}`);
+    setText(root, '[data-bind="wifi-ssid"]', wifi?.ssid || (simOn ? 'Демо' : 'Нет сети'));
     setText(root, '[data-bind="local-ip"]', wifi?.local_ip || wifi?.ip || '—');
 
     const bv = drone?.battery_v;
@@ -564,10 +565,10 @@ function createPowerLinkSpec({ sceneController } = {}) {
     const blockerEl = root.querySelector('[data-bind="preflight-blocker"]');
     if (blockerEl) {
       if (pf?.ready_to_fly) {
-        blockerEl.textContent = 'PREFLIGHT READY // ДОПУСК К ВЗЛЁТУ ПОДТВЕРЖДЁН';
+        blockerEl.textContent = simOn ? 'Демо готово' : 'Готов к полёту';
         setTone(blockerEl, 'tone-ok');
       } else {
-        blockerEl.textContent = blockers[0] || 'НЕТ ГОТОВНОСТИ БОРТА К ВЗЛЁТУ';
+        blockerEl.textContent = blockers[0] || 'Ожидание дрона';
         setTone(blockerEl, 'tone-warn');
       }
     }
@@ -603,8 +604,8 @@ function createPowerLinkSpec({ sceneController } = {}) {
     id: 'power_link',
     title: meta.title,
     code: meta.code,
-    width: 560,
-    height: 660,
+    width: 448,
+    height: 575,
     x: 24,
     y: 56,
     renderContent(target) {
@@ -795,10 +796,10 @@ function createCamMainSpec({ sceneController } = {}) {
   let sliderDragging = false;
 
   const GIMBAL_PRESETS = [
-    { deg: 10,  label: '+10° ГОРИЗОНТ (КУРС)' },
-    { deg: 0,   label: '0° ОБЗОР (-10°)' },
-    { deg: -45, label: '-45° ДИАГОНАЛЬ' },
-    { deg: -80, label: '-80° НАДИР' },
+    { deg: 10,  label: 'Вперёд' },
+    { deg: 0,   label: 'Обзор' },
+    { deg: -45, label: 'Под углом' },
+    { deg: -80, label: 'Вниз' },
   ];
 
   const html = () => `
@@ -806,13 +807,13 @@ function createCamMainSpec({ sceneController } = {}) {
       <div class="hp-toolbar">
         <div class="hp-seg-group" data-role="view-mode">
           <button type="button" class="hp-seg ${uiMemory.camViewMode === 'single' ? 'is-active' : ''}" data-view="single">
-            ${iconSvg('cam', 12)} <span>SINGLE</span>
+            ${iconSvg('cam', 12)} <span>Одна</span>
           </button>
           <button type="button" class="hp-seg ${uiMemory.camViewMode === 'split' ? 'is-active' : ''}" data-view="split">
-            ${iconSvg('split', 12)} <span>SPLIT 50/50</span>
+            ${iconSvg('split', 12)} <span>Две</span>
           </button>
           <button type="button" class="hp-seg ${uiMemory.camViewMode === 'pip' ? 'is-active' : ''}" data-view="pip">
-            ${iconSvg('pip', 12)} <span>PiP</span>
+            ${iconSvg('pip', 12)} <span>В углу</span>
           </button>
         </div>
         <div class="hp-guard-pill mono" data-bind="forward-guard">CORRIDOR: —</div>
@@ -820,11 +821,11 @@ function createCamMainSpec({ sceneController } = {}) {
 
       <div class="hp-viewport mode-${uiMemory.camViewMode}" data-role="viewport">
         <div class="hp-feed-box hp-feed-main">
-          <img class="hp-stream-img" data-stream="main" alt="Поток курсовой камеры">
+          <img class="hp-stream-img" data-stream="main" alt="OV13B10 MAIN STREAM">
           <div class="hp-reticle-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
           <div class="hp-crosshair" aria-hidden="true">+</div>
           <div class="hp-feed-hud hp-feed-top">
-            <span class="hp-feed-tag">MAIN · 1080×720</span>
+            <span class="hp-feed-tag">MAIN // OV13B10 · 1080×720</span>
             <span class="mono" data-bind="main-fps">0.0 FPS</span>
           </div>
           <div class="hp-feed-hud hp-feed-bottom">
@@ -834,7 +835,7 @@ function createCamMainSpec({ sceneController } = {}) {
         </div>
 
         <div class="hp-feed-box hp-feed-sub" data-role="sub-feed">
-          <img class="hp-stream-img" data-stream="opt-sub" alt="Поток надирной камеры">
+          <img class="hp-stream-img" data-stream="opt-sub" alt="OV9281 OPT NADIR STREAM">
           <div class="hp-reticle-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
           <div class="hp-feed-hud hp-feed-top">
             <span class="hp-feed-tag tag-cyan">OPT // -90° НАДИР</span>
@@ -845,7 +846,7 @@ function createCamMainSpec({ sceneController } = {}) {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">02.A // СЕРВОПОДВЕС (-80°…+30°)</span>
+          <span class="hp-sec-tag">02.A // СЕРВОПОДВЕС OV13B10 (-80° .. +30°)</span>
           <span class="mono hp-accent-val" data-bind="gimbal-deg">+10°</span>
         </div>
         <div class="hp-slider-row">
@@ -957,8 +958,8 @@ function createCamMainSpec({ sceneController } = {}) {
     id: 'cam_main',
     title: meta.title,
     code: meta.code,
-    width: 600,
-    height: 660,
+    width: 496,
+    height: 548,
     x: 34,
     y: 66,
     renderContent(target) {
@@ -1048,7 +1049,7 @@ function createCamOptSpec() {
     <div class="hud-panel" data-panel="cam_opt">
       <div class="hp-viewport mode-single hp-viewport-opt">
         <div class="hp-feed-box hp-feed-main">
-          <img class="hp-stream-img" data-stream="opt" alt="Поток надирной камеры">
+          <img class="hp-stream-img" data-stream="opt" alt="OV9281 OPT NADIR STREAM">
           <div class="hp-reticle-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
           <svg class="hp-nadir-svg" viewBox="0 0 200 125" fill="none" stroke="currentColor" stroke-width="0.9" aria-hidden="true">
             <circle cx="100" cy="62.5" r="22" stroke-dasharray="4 3"/>
@@ -1058,7 +1059,7 @@ function createCamOptSpec() {
             <line x1="100" y1="70.5" x2="100" y2="93"/>
           </svg>
           <div class="hp-feed-hud hp-feed-top">
-            <span class="hp-feed-tag tag-cyan">OPT · 1280×800 · НАДИР -90°</span>
+            <span class="hp-feed-tag tag-cyan">OPT // OV9281 · 1280×800 GLOBAL SHUTTER · -90° NADIR</span>
             <span class="mono" data-bind="opt-fps">0.0 FPS</span>
           </div>
           <div class="hp-feed-hud hp-feed-bottom">
@@ -1070,7 +1071,7 @@ function createCamOptSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">03.A // ДАЛЬНОМЕР ToF</span>
+          <span class="hp-sec-tag">03.A // ЛАЗЕРНЫЙ ДАЛЬНОМЕР VI5300 ToF &amp; MOTION-OPT</span>
           <span class="hp-badge" data-bind="nav-badge">NO_DATA</span>
         </div>
         <div class="hp-metric-strip">
@@ -1096,7 +1097,7 @@ function createCamOptSpec() {
           <span class="hp-tof-limit" style="left:73.3%" title="Потолок защиты 2.20 м"></span>
         </div>
         <div class="hp-row-between hp-mt-xs">
-          <span class="mono hp-subnote">ДИАПАЗОН 0…3.00 М · ЗАЩИТА ≤ 2.20 М</span>
+          <span class="mono hp-subnote">ДИАПАЗОН КЛЕТКИ 0.00 .. 3.00 М (ЗАЩИТА ≤ 2.20 М)</span>
           <button type="button" class="hp-btn hp-btn-accent" data-act="pin-opt">
             ${iconSvg('pin', 13)} <span>ЗАФИКСИРОВАТЬ НАХОДКУ</span>
           </button>
@@ -1105,7 +1106,7 @@ function createCamOptSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">03.B // РАЗРЕШЕНИЕ GSD</span>
+          <span class="hp-sec-tag">03.B // КАЛЬКУЛЯТОР GSD (ММ/ПИКС) И ПЯТНА ПОКРЫТИЯ</span>
           <button type="button" class="hp-btn hp-btn-xs" data-act="sync-tof-gsd">ИЗ ToF</button>
         </div>
         <div class="hp-form-grid">
@@ -1120,12 +1121,12 @@ function createCamOptSpec() {
         </div>
         <div class="hp-gsd-table">
           <div class="hp-gsd-card">
-            <span class="hp-sec-tag">НАДИРНАЯ (-90°)</span>
+            <span class="hp-sec-tag">OPT OV9281 (-90° НАДИР)</span>
             <div class="hp-kv"><span class="k">РАЗРЕШЕНИЕ GSD</span><span class="v mono hp-cyan-val" data-bind="gsd-opt-mm">— мм/px</span></div>
             <div class="hp-kv"><span class="k">ПЯТНО НА ПОЛУ</span><span class="v mono" data-bind="gsd-opt-foot">— × — м</span></div>
           </div>
           <div class="hp-gsd-card">
-            <span class="hp-sec-tag">КУРСОВАЯ (СЕРВО)</span>
+            <span class="hp-sec-tag">MAIN OV13B10 (СЕРВО)</span>
             <div class="hp-kv"><span class="k">РАЗРЕШЕНИЕ GSD</span><span class="v mono hp-accent-val" data-bind="gsd-main-mm">— мм/px</span></div>
             <div class="hp-kv"><span class="k">ПЯТНО НА ПОЛУ</span><span class="v mono" data-bind="gsd-main-foot">— × — м</span></div>
           </div>
@@ -1209,8 +1210,8 @@ function createCamOptSpec() {
     id: 'cam_opt',
     title: meta.title,
     code: meta.code,
-    width: 580,
-    height: 660,
+    width: 486,
+    height: 572,
     x: 48,
     y: 74,
     renderContent(target) {
@@ -1308,12 +1309,12 @@ function createMotorsFrontSpec() {
           <span class="hp-chk" data-chk="cameras">CAMERAS</span>
           <span class="hp-badge hp-ml-auto" data-bind="fly-state-badge">ON_LAND</span>
         </div>
-        <div class="hp-blocker-line mono" data-bind="pf-reason">ПРОВЕРКА ПРЕДПОЛЁТНОЙ ГОТОВНОСТИ...</div>
+        <div class="hp-blocker-line" data-bind="pf-reason">Ожидание дрона</div>
       </div>
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">04.A // ПЛАНШЕТ И ТОЧКА СТАРТА</span>
+          <span class="hp-sec-tag">04.A // ТАКТИЧЕСКИЙ ПЛАНШЕТ 3.0×3.0 М &amp; ТОЧКА СТАРТА [H]</span>
           <span class="mono hp-cyan-val" data-bind="start-pos-lbl">H: +0.00, +0.00 м</span>
         </div>
 
@@ -1372,28 +1373,22 @@ function createMotorsFrontSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">04.B // ИСПОЛНЕНИЕ ПОЛЁТА</span>
+          <span class="hp-sec-tag">04.B // ИСПОЛНЕНИЕ ПОЛЁТА &amp; МИКРО-ШАГИ 0.25 М</span>
           <span class="mono hp-muted" data-bind="mission-progress">IDLE</span>
         </div>
         <div class="hp-flight-cta-grid">
-          <button type="button" class="hp-btn hp-btn-accent" data-act="start-vision-explore" title="Полёт строго по зрению: MAIN летит до сетки и поворачивает, OPT+YOLO сканирует мусор и строит 3D-модель">
-            ${iconSvg('play', 13)} <span>АВТОПОИСК ПО ЗРЕНИЮ (3D)</span>
+          <button type="button" class="hp-btn hp-btn-accent" data-act="start-mission">
+            ${iconSvg('play', 13)} <span>СТАРТ МИССИИ</span>
           </button>
           <button type="button" class="hp-btn hp-btn-danger" data-act="soft-land">
             ${iconSvg('land', 13)} <span>МЯГКАЯ ПОСАДКА [ESC]</span>
           </button>
-          <button type="button" class="hp-btn" data-act="start-mission">
-            ${iconSvg('play', 12)} <span>ОБЛЁТ ПО СЕКТОРАМ</span>
+          <button type="button" class="hp-btn hp-btn-warn" data-act="obstacle-brake">
+            ${iconSvg('stop', 12)} <span>СТОП НА МЕСТЕ</span>
           </button>
           <button type="button" class="hp-btn hp-btn-cyan" data-act="manual-takeoff">
             ${iconSvg('takeoff', 13)} <span>РУЧНОЙ ВЗЛЁТ</span>
           </button>
-          <button type="button" class="hp-btn hp-btn-warn" data-act="obstacle-brake">
-            ${iconSvg('stop', 12)} <span>СТОП НА МЕСТЕ</span>
-          </button>
-          <a class="hp-btn hp-btn-cyan" href="/3d" target="_blank" rel="noopener">
-            ${iconSvg('layers', 12)} <span>3D-МОДЕЛЬ КЛЕТКИ ↗</span>
-          </a>
         </div>
 
         <div class="hp-dpad-layout hp-mt-sm">
@@ -1417,7 +1412,7 @@ function createMotorsFrontSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">04.C // ДЕТЕКТОР YOLO26</span>
+          <span class="hp-sec-tag">04.C // НЕЙРОСЕТЬ ULTRALYTICS YOLO26 НА ЛЕТУ</span>
           <span class="mono hp-cyan-val" data-bind="yolo-perf">0.0 FPS · 0 МС</span>
         </div>
         <div class="hp-row-between">
@@ -1663,7 +1658,9 @@ function createMotorsFrontSpec() {
     const blockers = Array.isArray(pf?.blockers) ? pf.blockers : [];
     const pfEl = root.querySelector('[data-bind="pf-reason"]');
     if (pfEl) {
-      pfEl.textContent = pf?.ready_to_fly ? 'ДОПУСК ОТКРЫТ // ВСЕ СИСТЕМЫ В НОРМЕ' : (blockers[0] || 'ОЖИДАНИЕ ГОТОВНОСТИ БОРТА');
+      pfEl.textContent = pf?.ready_to_fly
+        ? (getSimEnabled(st) ? 'Демо готово' : 'Готов к полёту')
+        : (blockers[0] || 'Ожидание дрона');
       setTone(pfEl, pf?.ready_to_fly ? 'tone-ok' : 'tone-warn');
     }
 
@@ -1738,8 +1735,8 @@ function createMotorsFrontSpec() {
     id: 'motors_front',
     title: meta.title,
     code: meta.code,
-    width: 620,
-    height: 670,
+    width: 528,
+    height: 618,
     x: Math.max(24, (typeof window !== 'undefined' ? window.innerWidth : 1440) - 554),
     y: 56,
     renderContent(target) {
@@ -1879,23 +1876,6 @@ function createMotorsFrontSpec() {
             '[data-bind="pick-h-lbl"]',
             uiMemory.pickingStartPoint ? 'КЛИКНИТЕ ТОЧКУ НА ПЛАНШЕТЕ...' : 'КЛИК СТАРТА [H] НА РАДАРЕ'
           );
-        } else if (act === 'start-vision-explore') {
-          actBtn.disabled = true;
-          try {
-            const res = await Api.startVisionExplore({
-              altitude_m: Math.min(1.9, Math.max(0.95, uiMemory.missionAlt || 1.5)),
-              stop_dist_m: 0.82,
-              max_legs: 5,
-              return_to_center: true,
-            });
-            if (res?.ok !== false) {
-              notify('Автопоиск по зрению запущен: MAIN ведёт по сетке, OPT+YOLO строит карту и 3D-модель', 'ok');
-            } else {
-              notify(res?.error || 'Не удалось запустить автопоиск по зрению', 'error');
-            }
-          } finally {
-            actBtn.disabled = false;
-          }
         } else if (act === 'start-mission') {
           if (!uiMemory.selectedSectors.length) {
             notify('Выберите хотя бы один тактический сектор облёта', 'warn');
@@ -1925,7 +1905,6 @@ function createMotorsFrontSpec() {
             actBtn.disabled = false;
           }
         } else if (act === 'soft-land') {
-          await Api.stopVisionExplore?.();
           await Api.stopMission?.();
           notify('Команда двухступенчатой мягкой посадки отправлена', 'warn');
         } else if (act === 'obstacle-brake') {
@@ -1975,7 +1954,7 @@ function createMotorsRearSpec() {
     <div class="hud-panel" data-panel="motors_rear">
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">05.A // ТЕЛЕМЕТРИЯ 6-DOF</span>
+          <span class="hp-sec-tag">05.A // МАТРИЦА ТЕЛЕМЕТРИИ 6-DOF (FLU)</span>
           <span class="mono hp-cyan-val" data-bind="net-ahead-pill">ДО СЕТКИ: — М</span>
         </div>
         <div class="hp-dof-grid">
@@ -1992,7 +1971,7 @@ function createMotorsRearSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">05.B // РАДАР ГЕОФЕНСИНГА</span>
+          <span class="hp-sec-tag">05.B // ВЕКТОРНЫЙ 2D-РАДАР ГЕОФЕНСИНГА 3.0×3.0×3.0 М</span>
           <span class="mono hp-muted">±1.50 М · ЗАЩИТА ±1.05 М</span>
         </div>
         <div class="hp-radar-stage">
@@ -2002,7 +1981,7 @@ function createMotorsRearSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">05.C // ЖУРНАЛ БОРТА</span>
+          <span class="hp-sec-tag">05.C // БОРТОВОЙ ТЕРМИНАЛ ЖУРНАЛА</span>
           <span class="mono hp-muted" data-bind="log-count">0 СТРОК</span>
         </div>
         <pre class="hp-log-terminal mono" data-role="drone-logs">[ОЖИДАНИЕ ПОТОКА ЛОГОВ БОРТОВОГО АГЕНТА...]</pre>
@@ -2010,7 +1989,7 @@ function createMotorsRearSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">05.D // АРХИВ ВЫЛЕТОВ</span>
+          <span class="hp-sec-tag">05.D // АРХИВ ЗАПИСАННЫХ ВЫЛЕТОВ</span>
           <button type="button" class="hp-btn hp-btn-xs" data-act="refresh-runs">${iconSvg('refresh', 12)} <span>ОБНОВИТЬ</span></button>
         </div>
         <div class="hp-inline-form">
@@ -2305,8 +2284,8 @@ function createMotorsRearSpec() {
     id: 'motors_rear',
     title: meta.title,
     code: meta.code,
-    width: 600,
-    height: 660,
+    width: 504,
+    height: 605,
     x: Math.max(24, (typeof window !== 'undefined' ? window.innerWidth : 1440) - 538),
     y: 66,
     renderContent(target) {
@@ -2389,10 +2368,10 @@ function createRk3576CoreSpec() {
     <div class="hud-panel" data-panel="rk3576_core">
       <div class="hp-toolbar">
         <div class="hp-seg-group">
-          <button type="button" class="hp-seg ${!uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="live">ЖИВАЯ СЕССИЯ</button>
-          <button type="button" class="hp-seg ${uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="archive">ОРТОФОТО АРХИВА</button>
+          <button type="button" class="hp-seg ${!uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="live">Сейчас</button>
+          <button type="button" class="hp-seg ${uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="archive">Архив</button>
         </div>
-        <span class="mono hp-cyan-val" data-bind="map-count-badge">ОБЪЕКТОВ: 0 · NMS 0.28 М</span>
+        <span class="mono hp-cyan-val" data-bind="map-count-badge">Находок: 0</span>
       </div>
 
       <div class="hp-orthomap-stage">
@@ -2401,7 +2380,7 @@ function createRk3576CoreSpec() {
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">06.A // МОЗАИКА И ГИС</span>
+          <span class="hp-sec-tag">06.A // ПАКЕТНАЯ СШИВКА МОЗАИКИ &amp; ЭКСПОРТ ГИС</span>
           <span class="mono hp-muted" data-bind="ortho-status">SIFT + RANSAC</span>
         </div>
         <div class="hp-inline-form">
@@ -2410,33 +2389,33 @@ function createRk3576CoreSpec() {
           <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-act="detect-run">${iconSvg('cpu', 12)} <span>ДЕТЕКЦИЯ YOLO26</span></button>
         </div>
         <div class="hp-btn-row hp-mt-xs">
-          <a class="hp-btn hp-btn-xs hp-btn-accent mono" href="/3d" target="_blank" rel="noopener">
-            ${iconSvg('layers', 12)} <span>3D-МОДЕЛЬ КЛЕТКИ ↗</span>
-          </a>
           <a class="hp-btn hp-btn-xs mono" data-role="geojson-link" href="${esc(resolveExportUrl('exportGeoJsonUrl', '/api/vision/export.geojson'))}" download="tsundere_live_map.geojson">
             ${iconSvg('download', 12)} <span>GEOJSON</span>
           </a>
           <a class="hp-btn hp-btn-xs mono" data-role="csv-link" href="${esc(resolveExportUrl('exportCsvUrl', '/api/vision/export.csv'))}" download="tsundere_live_map.csv">
             ${iconSvg('download', 12)} <span>CSV</span>
           </a>
+          <a class="hp-btn hp-btn-xs" data-role="viewer3d-link" href="/3d">
+            ${iconSvg('layers', 12)} <span>3D-сцена</span>
+          </a>
           <button type="button" class="hp-btn hp-btn-xs" data-act="pin-now">${iconSvg('pin', 12)} <span>ФИКСАЦИЯ</span></button>
-          <button type="button" class="hp-btn hp-btn-xs hp-btn-danger" data-act="clear-map">${iconSvg('trash', 12)} <span>ОЧИСТИТЬ СЕССИЮ</span></button>
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-danger" data-act="clear-map">${iconSvg('trash', 12)} <span>Очистить карту</span></button>
         </div>
       </div>
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">06.B // РЕЕСТР НАХОДОК</span>
+          <span class="hp-sec-tag">06.B // РЕЕСТР ДЕДУПЛИЦИРОВАННЫХ НАХОДОК (SPATIAL NMS 0.28 М)</span>
           <span class="mono hp-muted" data-bind="registry-sub">FLU METERS</span>
         </div>
         <div class="hp-det-registry" data-role="det-registry">
-          <div class="hp-empty mono">КАРТА НАХОДОК ПУСТА · ВКЛЮЧИТЕ YOLO26 ИЛИ ВЫБЕРИТЕ ВЫЛЕТ</div>
+          <div class="hp-empty">Пока нет находок.</div>
         </div>
       </div>
 
       <div class="hp-section">
         <div class="hp-sec-head">
-          <span class="hp-sec-tag">06.C // ДАТАСЕТ ИИ</span>
+          <span class="hp-sec-tag">06.C // СТУДИЯ ДАТАСЕТА ИИ (ИЗВЛЕЧЕНИЕ КАДРОВ ОБУЧЕНИЯ)</span>
           <span class="mono hp-muted" data-bind="studio-status">LAPLACIAN + DIFF</span>
         </div>
         <div class="hp-form-grid">
@@ -2516,7 +2495,7 @@ function createRk3576CoreSpec() {
       pad + ((1.5 - yFwd) / 3.0) * span,
     ];
 
-    ctx.fillStyle = '#080B0E';
+    ctx.fillStyle = '#d9d6cf';
     ctx.fillRect(0, 0, S, S);
 
     // Draw stitched orthophoto overlay inside cage bounds if loaded
@@ -2529,7 +2508,7 @@ function createRk3576CoreSpec() {
 
     // Precision 0.5m tactical grid
     for (let g = -1.5; g <= 1.501; g += 0.5) {
-      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(220, 228, 236, 0.20)' : 'rgba(220, 228, 236, 0.09)';
+      ctx.strokeStyle = Math.abs(g) < 1e-5 ? 'rgba(48, 47, 43, 0.22)' : 'rgba(48, 47, 43, 0.09)';
       ctx.lineWidth = 1;
       const [x0, y0] = toPx(g, -1.5);
       const [x1, y1] = toPx(g, 1.5);
@@ -2540,7 +2519,7 @@ function createRk3576CoreSpec() {
     }
 
     // Outer 3.0 x 3.0 m boundary
-    ctx.strokeStyle = 'rgba(220, 228, 236, 0.45)';
+    ctx.strokeStyle = 'rgba(48, 47, 43, 0.48)';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(pad, pad, span, span);
 
@@ -2554,8 +2533,8 @@ function createRk3576CoreSpec() {
       const isHi = idx === uiMemory.highlightedDetectionIdx;
 
       // Spatial NMS 0.28m radius ring
-      ctx.strokeStyle = isHi ? '#38BDF8' : 'rgba(232, 93, 36, 0.36)';
-      ctx.fillStyle = isHi ? 'rgba(56, 189, 248, 0.16)' : 'rgba(232, 93, 36, 0.10)';
+      ctx.strokeStyle = isHi ? '#24231f' : 'rgba(88, 82, 70, 0.48)';
+      ctx.fillStyle = isHi ? 'rgba(36, 35, 31, 0.16)' : 'rgba(88, 82, 70, 0.10)';
       ctx.lineWidth = isHi ? 1.5 : 1;
       ctx.beginPath();
       ctx.arc(px, py, nmsPx, 0, Math.PI * 2);
@@ -2563,12 +2542,12 @@ function createRk3576CoreSpec() {
       ctx.stroke();
 
       // Pin marker
-      ctx.fillStyle = isHi ? '#38BDF8' : '#E85D24';
+      ctx.fillStyle = isHi ? '#24231f' : '#625d52';
       ctx.fillRect(px - 3.5, py - 3.5, 7, 7);
 
       // Label tag
       const cls = String(it.class || it.class_name || 'waste').toUpperCase();
-      ctx.fillStyle = '#E2E8F0';
+      ctx.fillStyle = '#38362f';
       ctx.font = '600 8.5px "IBM Plex Mono", monospace';
       ctx.textAlign = 'left';
       ctx.fillText(`#${String(idx + 1).padStart(2, '0')} ${cls}`, px + 6, py - 4);
@@ -2580,20 +2559,13 @@ function createRk3576CoreSpec() {
       const df = Number(drone.nose_position[0] || 0);
       const dr = Number(drone.nose_position[1] || 0);
       const [dx, dy] = toPx(dr, df);
-      ctx.strokeStyle = '#22C55E';
+      ctx.strokeStyle = '#24231f';
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(dx - 6, dy); ctx.lineTo(dx + 6, dy);
       ctx.moveTo(dx, dy - 6); ctx.lineTo(dx, dy + 6);
       ctx.stroke();
     }
-
-    ctx.fillStyle = 'rgba(220, 228, 236, 0.55)';
-    ctx.font = '500 9px "IBM Plex Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText(orthoImage ? 'ORTHOPHOTO OVERLAY // 3.0×3.0 М' : 'ВЕКТОРНАЯ КАРТА КЛЕТКИ // 3.0×3.0 М', 8, 13);
-    ctx.textAlign = 'right';
-    ctx.fillText('X: RIGHT · Y: FWD', S - 8, S - 7);
 
     ctx.restore();
   }
@@ -2609,7 +2581,7 @@ function createRk3576CoreSpec() {
     lastCardsSig = sig;
 
     if (!items.length) {
-      box.innerHTML = '<div class="hp-empty mono">НАХОДОК В АКТИВНОМ СЛОЕ НЕТ · ВЫПОЛНИТЕ ОБЛЁТ ИЛИ ФИКСАЦИЮ</div>';
+      box.innerHTML = '<div class="hp-empty">Пока нет находок.</div>';
       return;
     }
 
@@ -2657,7 +2629,7 @@ function createRk3576CoreSpec() {
         const tag = r.has_mosaic ? ' [MOSAIC]' : '';
         return { value: name, label: `${name}${tag}` };
       }),
-      { value: 'DEMO_PREVIEW', label: 'DEMO_PREVIEW' },
+      { value: 'DEMO_PREVIEW', label: 'Пример карты' },
     ];
     const runSel = root.querySelector('[data-input="batch-run"]');
     const activeRun = uiMemory.selectedRunId || runOpts[0]?.value || 'DEMO_PREVIEW';
@@ -2667,11 +2639,13 @@ function createRk3576CoreSpec() {
     ensureOrthoTexture(detail, () => drawWasteMap(mapCanvas, store.state, getActiveMapItems(store.state)));
 
     const items = getActiveMapItems(st);
-    setText(root, '[data-bind="map-count-badge"]', `ОБЪЕКТОВ: ${items.length} · NMS 0.28 М`);
+    setText(root, '[data-bind="map-count-badge"]', `Находок: ${items.length}`);
+    const registry = root.querySelector('[data-role="det-registry"]')?.closest('.hp-section');
+    registry?.classList.toggle('is-empty-registry', items.length === 0);
     setText(
       root,
       '[data-bind="ortho-status"]',
-      detail?.images?.mosaic ? `MOSAIC READY (${detail.run})` : 'SIFT + RANSAC'
+      detail?.images?.mosaic ? 'Снимки собраны' : 'Нет снимков'
     );
 
     root.querySelectorAll('[data-map-src]').forEach((b) => {
@@ -2687,8 +2661,8 @@ function createRk3576CoreSpec() {
     id: 'rk3576_core',
     title: meta.title,
     code: meta.code,
-    width: 600,
-    height: 660,
+    width: 536,
+    height: 612,
     x: Math.max(24, (typeof window !== 'undefined' ? window.innerWidth : 1440) - 562),
     y: 60,
     renderContent(target) {
@@ -2925,8 +2899,8 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <span class="hp-badge tone-orange mono" data-hc-bind="gimbal">+10°</span>
         </div>
         <div class="hc-stream-box">
-          <img data-hc-role="stream-main" alt="Поток курсовой камеры">
-          <span class="hc-stream-tag">LIVE · MAIN</span>
+          <img data-hc-role="stream-main" alt="Поток курсовой камеры OV13B10">
+          <span class="hc-stream-tag">LIVE /STREAM/MAIN · OV13B10</span>
           <span class="hc-stream-metric" data-hc-bind="fps">0.0 FPS</span>
         </div>
         <div class="hc-actions">
@@ -2936,7 +2910,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <button type="button" class="hp-btn hp-btn-xs" data-hc-gimbal="-80">-80° ПОЛ</button>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
-          <span>ОТКРЫТЬ КАМЕРУ</span><span>↗</span>
+          <span>РАЗВЕРНУТЬ КАМЕРУ И СЕРВОПОДВЕС</span><span>↗</span>
         </button>
       </div>
     `;
@@ -2953,15 +2927,15 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <span class="hp-badge tone-cyan mono" data-hc-bind="tof">TOF: 0.00 М</span>
         </div>
         <div class="hc-stream-box">
-          <img data-hc-role="stream-opt" alt="Поток надирной камеры">
-          <span class="hc-stream-tag">LIVE · OPT −90°</span>
+          <img data-hc-role="stream-opt" alt="Поток нижней камеры OV9281 -90°">
+          <span class="hc-stream-tag">LIVE /STREAM/OPT · OV9281 −90°</span>
           <span class="hc-stream-metric" data-hc-bind="opt-fps">OPT: --</span>
         </div>
         <div class="hc-actions">
           <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-hc-act="pin-opt">${iconSvg('pin', 11)} <span>ЗАФИКСИРОВАТЬ МУСОР</span></button>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
-          <span>ОТКРЫТЬ НАДИРНУЮ КАМЕРУ</span><span>↗</span>
+          <span>РАЗВЕРНУТЬ КАМЕРУ OPT И КАЛИБРОВКУ</span><span>↗</span>
         </button>
       </div>
     `;
@@ -2987,7 +2961,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <button type="button" class="hp-btn hp-btn-xs hp-btn-danger" data-hc-act="soft-land">${iconSvg('land', 11)} <span>ПОСАДКА</span></button>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hc-open-btn" data-hc-act="open-full" data-action="open-panel">
-          <span>ОТКРЫТЬ СЕКТОРЫ И МИССИЮ</span><span>↗</span>
+          <span>ОТКРЫТЬ 9 СЕКТОРОВ, D-PAD И YOLO26</span><span>↗</span>
         </button>
       </div>
     `;
@@ -3009,7 +2983,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           </div>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
-          <span>ОТКРЫТЬ ТЕЛЕМЕТРИЮ</span><span>↗</span>
+          <span>ОТКРЫТЬ 6-DOF ТЕЛЕМЕТРИЮ И АРХИВ</span><span>↗</span>
         </button>
       </div>
     `;
@@ -3034,7 +3008,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <button type="button" class="hp-btn hp-btn-xs" data-hc-act="pin-opt">${iconSvg('pin', 11)} <span>ФИКСАЦИЯ</span></button>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">
-          <span>ОТКРЫТЬ КАРТУ И РЕЕСТР</span><span>↗</span>
+          <span>ОТКРЫТЬ ОРТОФОТОПЛАН И РЕЕСТР</span><span>↗</span>
         </button>
       </div>
     `;
@@ -3224,20 +3198,139 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
 /* ==========================================================================
    PUBLIC FACTORY: getWindowSpec(id, { sceneController })
    ========================================================================== */
+const TASK_TITLES = {
+  power_link: 'Подключение',
+  cam_main: 'Камера',
+  cam_opt: 'Нижняя камера',
+  motors_front: 'Полёт и поиск',
+  motors_rear: 'Состояние дрона',
+  rk3576_core: 'Карта находок',
+};
+
+function foldTaskSections(id, target) {
+  const panel = target.querySelector('.hud-panel');
+  if (!panel) return;
+  const sections = Array.from(panel.children).filter((el) => el.classList.contains('hp-section'));
+  const detail = (label, nodes) => {
+    if (!nodes.length) return;
+    const box = document.createElement('details');
+    box.className = 'task-more';
+    const summary = document.createElement('summary');
+    summary.textContent = label;
+    box.appendChild(summary);
+    nodes.forEach((node) => box.appendChild(node));
+    panel.appendChild(box);
+  };
+
+  if (id === 'motors_front') {
+    // The flight controls remain visible. Mission planning and model settings
+    // are available when the operator chooses autonomous search.
+    const flight = sections[2];
+    if (flight && sections[0]) sections[0].after(flight);
+    const auto = [sections[1], sections[3]].filter(Boolean);
+    detail('Автоматический поиск', auto);
+    const start = flight?.querySelector('[data-act="start-mission"]');
+    const autoBox = panel.querySelector('.task-more');
+    if (start && autoBox) autoBox.insertBefore(start, autoBox.children[1] || null);
+    detail('Параметры и диагностика', sections.slice(4));
+  } else if (id === 'power_link') {
+    if (sections[2] && sections[0]) panel.insertBefore(sections[2], sections[0]);
+    const status = sections[0]?.querySelector('[data-bind="preflight-blocker"]');
+    if (status && sections[2]) panel.insertBefore(status, sections[2]);
+    detail('Состояние и настройки', [sections[0], sections[1], ...sections.slice(3)].filter(Boolean));
+  } else if (id === 'rk3576_core') {
+    const tools = sections[0]?.querySelector('.hp-inline-form');
+    const clear = sections[0]?.querySelector('[data-act="clear-map"]');
+    detail('Обработка снимков', [tools, clear, ...sections.slice(2)].filter(Boolean));
+  } else if (id === 'cam_main') {
+    const servoRow = sections[0]?.querySelector('.hp-row-between.hp-mt-sm');
+    const note = servoRow?.querySelector('.hp-subnote');
+    const sweep = servoRow?.querySelector('[data-act="sweep-gimbal"]');
+    detail('Проверка привода', [note, sweep].filter(Boolean));
+  } else {
+    const visible = {
+      cam_main: 1,
+      cam_opt: 1,
+      motors_rear: 2,
+      rk3576_core: 2,
+    }[id] ?? sections.length;
+    detail('Дополнительные параметры', sections.slice(visible));
+  }
+
+  const names = {
+    power_link: ['Состояние', 'Симулятор', 'Подключение Wi-Fi'],
+    cam_main: ['Поворот камеры'],
+    cam_opt: ['Положение и высота'],
+    motors_front: ['Готовность к полёту', 'Маршрут', 'Управление', 'Распознавание'],
+    motors_rear: ['Телеметрия', 'Положение в зоне'],
+    rk3576_core: ['Экспорт карты', 'Находки'],
+  }[id] || [];
+  sections.forEach((section, index) => {
+    const tag = section.querySelector('.hp-sec-tag');
+    if (tag && names[index]) tag.textContent = names[index];
+  });
+
+  const actionLabels = {
+    'start-mission': 'Начать поиск',
+    'manual-takeoff': 'Взлёт',
+    'soft-land': 'Посадка',
+    'obstacle-brake': 'Остановить',
+    'scan-wifi': 'Найти сеть',
+    'connect-wifi': 'Подключить Wi-Fi',
+    'connect-ssh': 'Подключить борт',
+    'quick-reconnect': 'Повторить подключение',
+    'stitch-run': 'Собрать снимки',
+    'detect-run': 'Распознать мусор',
+    'pin-now': 'Отметить находку',
+    'pin-main': 'Отметить кадр',
+    'sweep-gimbal': 'Проверить привод',
+  };
+  panel.querySelectorAll('[data-act]').forEach((button) => {
+    const label = actionLabels[button.dataset.act];
+    if (label) button.textContent = label;
+  });
+  const nudges = {
+    '0,0,0,15': 'Повернуть ↶',
+    '0.25,0,0,0': 'Вперёд',
+    '0,0,0,-15': 'Повернуть ↷',
+    '0,-0.25,0,0': 'Влево',
+    '0,0.25,0,0': 'Вправо',
+    '-0.25,0,0,0': 'Назад',
+    '0,0,0.25,0': 'Выше',
+    '0,0,-0.25,0': 'Ниже',
+  };
+  panel.querySelectorAll('[data-nudge]').forEach((button) => {
+    button.textContent = nudges[button.dataset.nudge] || button.textContent;
+  });
+}
+
+function taskSpec(id, spec) {
+  if (!spec) return null;
+  const render = spec.renderContent;
+  return {
+    ...spec,
+    title: TASK_TITLES[id] || spec.title,
+    renderContent(target) {
+      render.call(spec, target);
+      foldTaskSections(id, target);
+    },
+  };
+}
+
 export function getWindowSpec(id, ctx = {}) {
   switch (id) {
     case 'power_link':
-      return createPowerLinkSpec(ctx);
+      return taskSpec(id, createPowerLinkSpec(ctx));
     case 'cam_main':
-      return createCamMainSpec(ctx);
+      return taskSpec(id, createCamMainSpec(ctx));
     case 'cam_opt':
-      return createCamOptSpec(ctx);
+      return taskSpec(id, createCamOptSpec(ctx));
     case 'motors_front':
-      return createMotorsFrontSpec(ctx);
+      return taskSpec(id, createMotorsFrontSpec(ctx));
     case 'motors_rear':
-      return createMotorsRearSpec(ctx);
+      return taskSpec(id, createMotorsRearSpec(ctx));
     case 'rk3576_core':
-      return createRk3576CoreSpec(ctx);
+      return taskSpec(id, createRk3576CoreSpec(ctx));
     default:
       return null;
   }
