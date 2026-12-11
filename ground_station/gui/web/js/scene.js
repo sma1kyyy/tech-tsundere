@@ -62,28 +62,28 @@ const STUDIO_THEMES = {
     wireAmber: new THREE.Color(0xf59e0b),
   },
   cyclorama: {
-    bg: new THREE.Color(0xe8e5dd),
-    fogDensity: 0.122,
-    floorColor: new THREE.Color(0xe9e6de),
+    bg: new THREE.Color(0xd5d2cb),
+    fogDensity: 0.095,
+    floorColor: new THREE.Color(0xd7d4ce),
     floorRoughness: 0.84,
     floorMetalness: 0.03,
-    floorEnvIntensity: 0.30,
-    exposure: 1.03,
+    floorEnvIntensity: 0.23,
+    exposure: 0.88,
     hemiSky: new THREE.Color(0xffffff),
-    hemiGround: new THREE.Color(0xcfcac0),
-    hemiIntensity: 1.16,
+    hemiGround: new THREE.Color(0xbcb8b0),
+    hemiIntensity: 0.92,
     keyColor: new THREE.Color(0xfffdf8),
-    keyIntensity: 2.18,
+    keyIntensity: 1.58,
     spotColor: new THREE.Color(0xfffcf5),
-    spotIntensity: 4.2,
+    spotIntensity: 2.8,
     spotPoolOpacity: 0.0,
     rimColor: new THREE.Color(0x64748b),
-    rimIntensity: 0.62,
+    rimIntensity: 0.32,
     kickColor: new THREE.Color(0xd9531e),
-    kickIntensity: 0.36,
+    kickIntensity: 0.12,
     cageColor: new THREE.Color(0x334155),
     cageOpacity: 0.20,
-    shadowOpacity: 0.62,
+    shadowOpacity: 0.48,
     dustColor: new THREE.Color(0x475569),
     wireCyan: new THREE.Color(0x0284c7),
     wireAmber: new THREE.Color(0xd2511c),
@@ -155,33 +155,6 @@ function createStudioEnvironment(renderer, mode = 'tactical') {
   pmrem.dispose();
   tex.dispose();
   return env;
-}
-
-function createNeutralFloorGrainTexture() {
-  const s = 512;
-  const c = document.createElement('canvas');
-  c.width = s;
-  c.height = s;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#f2f3f5';
-  ctx.fillRect(0, 0, s, s);
-  const img = ctx.getImageData(0, 0, s, s);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const n = ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 14 - 7;
-    const v = clamp(242 + n, 224, 255);
-    d[i] = v;
-    d[i + 1] = v;
-    d[i + 2] = clamp(v + 2, 224, 255);
-    d[i + 3] = 255;
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(10, 10);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
 function createStageSpotlightPoolTexture() {
@@ -1000,11 +973,9 @@ export class DroneScene {
   _buildArenaAndCage() {
     const pal = STUDIO_THEMES[this.theme] || STUDIO_THEMES.tactical;
 
-    // Neutral high-key micro-grain floor tinted dynamically by floorMat.color
-    const neutralGrainTex = createNeutralFloorGrainTexture();
+    // A plain studio floor keeps the silhouette and contact shadows legible.
     this.floorMat = new THREE.MeshStandardMaterial({
       color: pal.floorColor.clone(),
-      map: neutralGrainTex,
       roughness: pal.floorRoughness,
       metalness: pal.floorMetalness,
       envMapIntensity: pal.floorEnvIntensity,
@@ -2127,12 +2098,12 @@ export class DroneScene {
     const scrollAzOffset = this.explodeProgress * 0.65;
     const scrollDistBoost = 1.0 + this.explodeProgress * 0.24;
 
-    const orbitLambda = this._isPointerDown ? 15.0 : 6.4;
+    const orbitLambda = this._isPointerDown ? 15.0 : 3.8;
     this.orbit.az = damp(this.orbit.az, this.orbit.targetAz + scrollAzOffset, orbitLambda, dt);
     this.orbit.el = damp(this.orbit.el, this.orbit.targetEl, orbitLambda, dt);
     const viewportAspect = Math.max(0.2, this.camera.aspect || 1);
     const fitNarrowScreen = clamp(0.65 / viewportAspect, 1, 1.65);
-    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * fitNarrowScreen, 7.2, dt);
+    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * fitNarrowScreen, 4.4, dt);
 
     const explodeShiftX = this.explodeProgress * 0.16;
     const goalX = this.camLookGoal.x + explodeShiftX + (this.telemetryAirborne ? this.droneRig.position.x * 0.7 : 0);

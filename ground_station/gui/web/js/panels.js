@@ -375,7 +375,7 @@ function createPowerLinkSpec({ sceneController } = {}) {
           <span class="hp-chk" data-chk="nav_opt">NAV OPT</span>
           <span class="hp-chk" data-chk="cameras">CAMERAS</span>
         </div>
-        <div class="hp-blocker-line mono" data-bind="preflight-blocker">ОЖИДАНИЕ ТЕЛЕМЕТРИИ...</div>
+        <div class="hp-blocker-line" data-bind="preflight-blocker">Ожидание дрона</div>
       </div>
 
       <div class="hp-section">
@@ -525,10 +525,10 @@ function createPowerLinkSpec({ sceneController } = {}) {
     const relay = getRelay(st);
 
     const modeMap = {
-      direct: ['DIRECT', 'tone-ok'],
-      relay: ['CLOUD RELAY', 'tone-cyan'],
-      simulator: ['3D SIMULATOR', 'tone-orange'],
-      offline: ['OFFLINE', 'tone-crit'],
+      direct: ['Подключён', 'tone-ok'],
+      relay: ['Удалённо', 'tone-cyan'],
+      simulator: ['Демо', 'tone-muted'],
+      offline: ['Нет связи', 'tone-crit'],
     };
     const [modeLabel, modeTone] = modeMap[mode] || [mode.toUpperCase(), 'tone-muted'];
     const badge = root.querySelector('[data-bind="mode-badge"]');
@@ -540,8 +540,8 @@ function createPowerLinkSpec({ sceneController } = {}) {
     setText(root, '[data-bind="channel-mode"]', modeLabel);
     const host = st?.host || '10.42.0.1';
     const reachable = Boolean(drone || wifi?.drone_reachable);
-    setText(root, '[data-bind="agent-endpoint"]', `${host}:8866 · ${reachable ? 'ONLINE' : 'NO_LINK'}`);
-    setText(root, '[data-bind="wifi-ssid"]', wifi?.ssid || (simOn ? 'SIM_VIRTUAL_BUS' : 'НЕ ПОДКЛЮЧЕНО'));
+    setText(root, '[data-bind="agent-endpoint"]', `${host}:8866 · ${reachable ? 'доступен' : 'нет связи'}`);
+    setText(root, '[data-bind="wifi-ssid"]', wifi?.ssid || (simOn ? 'Демо' : 'Нет сети'));
     setText(root, '[data-bind="local-ip"]', wifi?.local_ip || wifi?.ip || '—');
 
     const bv = drone?.battery_v;
@@ -565,10 +565,10 @@ function createPowerLinkSpec({ sceneController } = {}) {
     const blockerEl = root.querySelector('[data-bind="preflight-blocker"]');
     if (blockerEl) {
       if (pf?.ready_to_fly) {
-        blockerEl.textContent = 'PREFLIGHT READY // ДОПУСК К ВЗЛЁТУ ПОДТВЕРЖДЁН';
+        blockerEl.textContent = simOn ? 'Демо готово' : 'Готов к полёту';
         setTone(blockerEl, 'tone-ok');
       } else {
-        blockerEl.textContent = blockers[0] || 'НЕТ ГОТОВНОСТИ БОРТА К ВЗЛЁТУ';
+        blockerEl.textContent = blockers[0] || 'Ожидание дрона';
         setTone(blockerEl, 'tone-warn');
       }
     }
@@ -1309,7 +1309,7 @@ function createMotorsFrontSpec() {
           <span class="hp-chk" data-chk="cameras">CAMERAS</span>
           <span class="hp-badge hp-ml-auto" data-bind="fly-state-badge">ON_LAND</span>
         </div>
-        <div class="hp-blocker-line mono" data-bind="pf-reason">ПРОВЕРКА ПРЕДПОЛЁТНОЙ ГОТОВНОСТИ...</div>
+        <div class="hp-blocker-line" data-bind="pf-reason">Ожидание дрона</div>
       </div>
 
       <div class="hp-section">
@@ -1658,7 +1658,9 @@ function createMotorsFrontSpec() {
     const blockers = Array.isArray(pf?.blockers) ? pf.blockers : [];
     const pfEl = root.querySelector('[data-bind="pf-reason"]');
     if (pfEl) {
-      pfEl.textContent = pf?.ready_to_fly ? 'ДОПУСК ОТКРЫТ // ВСЕ СИСТЕМЫ В НОРМЕ' : (blockers[0] || 'ОЖИДАНИЕ ГОТОВНОСТИ БОРТА');
+      pfEl.textContent = pf?.ready_to_fly
+        ? (getSimEnabled(st) ? 'Демо готово' : 'Готов к полёту')
+        : (blockers[0] || 'Ожидание дрона');
       setTone(pfEl, pf?.ready_to_fly ? 'tone-ok' : 'tone-warn');
     }
 
@@ -2366,10 +2368,10 @@ function createRk3576CoreSpec() {
     <div class="hud-panel" data-panel="rk3576_core">
       <div class="hp-toolbar">
         <div class="hp-seg-group">
-          <button type="button" class="hp-seg ${!uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="live">ЖИВАЯ СЕССИЯ</button>
-          <button type="button" class="hp-seg ${uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="archive">ОРТОФОТО АРХИВА</button>
+          <button type="button" class="hp-seg ${!uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="live">Сейчас</button>
+          <button type="button" class="hp-seg ${uiMemory.showArchiveMap ? 'is-active' : ''}" data-map-src="archive">Архив</button>
         </div>
-        <span class="mono hp-cyan-val" data-bind="map-count-badge">ОБЪЕКТОВ: 0 · NMS 0.28 М</span>
+        <span class="mono hp-cyan-val" data-bind="map-count-badge">Находок: 0</span>
       </div>
 
       <div class="hp-orthomap-stage">
@@ -2394,7 +2396,7 @@ function createRk3576CoreSpec() {
             ${iconSvg('download', 12)} <span>CSV</span>
           </a>
           <button type="button" class="hp-btn hp-btn-xs" data-act="pin-now">${iconSvg('pin', 12)} <span>ФИКСАЦИЯ</span></button>
-          <button type="button" class="hp-btn hp-btn-xs hp-btn-danger" data-act="clear-map">${iconSvg('trash', 12)} <span>ОЧИСТИТЬ СЕССИЮ</span></button>
+          <button type="button" class="hp-btn hp-btn-xs hp-btn-danger" data-act="clear-map">${iconSvg('trash', 12)} <span>Очистить карту</span></button>
         </div>
       </div>
 
@@ -2404,7 +2406,7 @@ function createRk3576CoreSpec() {
           <span class="mono hp-muted" data-bind="registry-sub">FLU METERS</span>
         </div>
         <div class="hp-det-registry" data-role="det-registry">
-          <div class="hp-empty mono">КАРТА НАХОДОК ПУСТА · ВКЛЮЧИТЕ YOLO26 ИЛИ ВЫБЕРИТЕ ВЫЛЕТ</div>
+          <div class="hp-empty">Пока нет находок.</div>
         </div>
       </div>
 
@@ -2490,7 +2492,7 @@ function createRk3576CoreSpec() {
       pad + ((1.5 - yFwd) / 3.0) * span,
     ];
 
-    ctx.fillStyle = '#efede7';
+    ctx.fillStyle = '#d9d6cf';
     ctx.fillRect(0, 0, S, S);
 
     // Draw stitched orthophoto overlay inside cage bounds if loaded
@@ -2562,13 +2564,6 @@ function createRk3576CoreSpec() {
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(48, 47, 43, 0.58)';
-    ctx.font = '500 9px "IBM Plex Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText(orthoImage ? 'ORTHOPHOTO OVERLAY // 3.0×3.0 М' : 'ВЕКТОРНАЯ КАРТА КЛЕТКИ // 3.0×3.0 М', 8, 13);
-    ctx.textAlign = 'right';
-    ctx.fillText('X: RIGHT · Y: FWD', S - 8, S - 7);
-
     ctx.restore();
   }
 
@@ -2583,7 +2578,7 @@ function createRk3576CoreSpec() {
     lastCardsSig = sig;
 
     if (!items.length) {
-      box.innerHTML = '<div class="hp-empty mono">НАХОДОК В АКТИВНОМ СЛОЕ НЕТ · ВЫПОЛНИТЕ ОБЛЁТ ИЛИ ФИКСАЦИЮ</div>';
+      box.innerHTML = '<div class="hp-empty">Пока нет находок.</div>';
       return;
     }
 
@@ -2631,7 +2626,7 @@ function createRk3576CoreSpec() {
         const tag = r.has_mosaic ? ' [MOSAIC]' : '';
         return { value: name, label: `${name}${tag}` };
       }),
-      { value: 'DEMO_PREVIEW', label: 'DEMO_PREVIEW' },
+      { value: 'DEMO_PREVIEW', label: 'Пример карты' },
     ];
     const runSel = root.querySelector('[data-input="batch-run"]');
     const activeRun = uiMemory.selectedRunId || runOpts[0]?.value || 'DEMO_PREVIEW';
@@ -2641,11 +2636,13 @@ function createRk3576CoreSpec() {
     ensureOrthoTexture(detail, () => drawWasteMap(mapCanvas, store.state, getActiveMapItems(store.state)));
 
     const items = getActiveMapItems(st);
-    setText(root, '[data-bind="map-count-badge"]', `ОБЪЕКТОВ: ${items.length} · NMS 0.28 М`);
+    setText(root, '[data-bind="map-count-badge"]', `Находок: ${items.length}`);
+    const registry = root.querySelector('[data-role="det-registry"]')?.closest('.hp-section');
+    registry?.classList.toggle('is-empty-registry', items.length === 0);
     setText(
       root,
       '[data-bind="ortho-status"]',
-      detail?.images?.mosaic ? `MOSAIC READY (${detail.run})` : 'SIFT + RANSAC'
+      detail?.images?.mosaic ? 'Снимки собраны' : 'Нет снимков'
     );
 
     root.querySelectorAll('[data-map-src]').forEach((b) => {
@@ -3235,7 +3232,13 @@ function foldTaskSections(id, target) {
     detail('Параметры и диагностика', sections.slice(4));
   } else if (id === 'power_link') {
     if (sections[2] && sections[0]) panel.insertBefore(sections[2], sections[0]);
-    detail('Симулятор и дополнительные настройки', [sections[1], ...sections.slice(3)].filter(Boolean));
+    const status = sections[0]?.querySelector('[data-bind="preflight-blocker"]');
+    if (status && sections[2]) panel.insertBefore(status, sections[2]);
+    detail('Состояние и настройки', [sections[0], sections[1], ...sections.slice(3)].filter(Boolean));
+  } else if (id === 'rk3576_core') {
+    const tools = sections[0]?.querySelector('.hp-inline-form');
+    const clear = sections[0]?.querySelector('[data-act="clear-map"]');
+    detail('Обработка снимков', [tools, clear, ...sections.slice(2)].filter(Boolean));
   } else if (id === 'cam_main') {
     const servoRow = sections[0]?.querySelector('.hp-row-between.hp-mt-sm');
     const note = servoRow?.querySelector('.hp-subnote');

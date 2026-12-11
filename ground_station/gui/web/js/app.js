@@ -84,19 +84,19 @@ function updateTopTelemetryBar(st) {
   const modeEl = $('#tbMode');
   if (modeEl) {
     if (isSim) {
-      modeEl.textContent = '3D SIMULATOR';
+      modeEl.textContent = 'Демо';
       modeEl.className = 'tb-v tone-cyan';
       if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
     } else if (isRelay && hasTele) {
-      modeEl.textContent = 'CLOUD RELAY';
+      modeEl.textContent = 'Удалённо';
       modeEl.className = 'tb-v tone-cyan';
       if (pulseEl) pulseEl.className = 'tb-pulse is-cyan';
     } else if (hasTele) {
-      modeEl.textContent = `DIRECT ${st.host || '10.42.0.1'}`;
+      modeEl.textContent = 'Подключён';
       modeEl.className = 'tb-v tone-ok';
       if (pulseEl) pulseEl.className = 'tb-pulse';
     } else {
-      modeEl.textContent = isRelay ? 'RELAY STANDBY' : 'STANDBY';
+      modeEl.textContent = isRelay ? 'Ожидание' : 'Нет связи';
       modeEl.className = 'tb-v tone-warn';
       if (pulseEl) pulseEl.className = 'tb-pulse is-warn';
     }
@@ -276,6 +276,11 @@ function bindGlobalControls() {
   if (backBtn) {
     backBtn.addEventListener('click', (e) => {
       e.preventDefault();
+      document.body.classList.remove('is-about-open');
+      if (aboutBtn) {
+        aboutBtn.setAttribute('aria-expanded', 'false');
+        aboutBtn.textContent = 'О проекте';
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
   }

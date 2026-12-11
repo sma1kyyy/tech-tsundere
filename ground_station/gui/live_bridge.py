@@ -1814,8 +1814,8 @@ expect {{
                 cv2.LINE_AA,
             )
 
-        source_label = "SIMULATION" if "[SIM 3D]" in hud_text else "LIVE"
-        label_width = 132 if source_label == "SIMULATION" else 66
+        source_label = "SIM" if "[SIM 3D]" in hud_text else "LIVE"
+        label_width = 62 if source_label == "SIM" else 66
         cv2.rectangle(canvas, (12, 12), (label_width, 38), (44, 44, 44), -1)
         cv2.putText(canvas, source_label, (20, 30), cv2.FONT_HERSHEY_SIMPLEX,
                     0.47, (255, 255, 255), 1, cv2.LINE_AA)
