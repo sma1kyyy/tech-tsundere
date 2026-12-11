@@ -465,7 +465,7 @@ store.subscribe(evaluateStreamsOnStoreUpdate);
    -------------------------------------------------------------------------- */
 
 export const Api = {
-  exportGeoJsonUrl: '/api/vision/export.geojson',
+  exportGeoJsonUrl: '/map/export',
   exportCsvUrl: '/api/vision/export.csv',
 
   getLiveState(opts = {}) {

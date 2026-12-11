@@ -186,16 +186,17 @@ def spatial_deduplicate(observations: Sequence[Observation],
 
 
 def geojson(items: Sequence[MappedTrashItem]) -> Dict:
-    """Локальная система координат комнаты в метрах (не WGS84)."""
+    """Хранит локальные координаты в properties для архивов без геопривязки."""
     return {
         "type": "FeatureCollection",
         "crs_note": "local room frame, meters, origin = launch point",
         "features": [
             {
                 "type": "Feature",
-                "geometry": {"type": "Point", "coordinates": [i.x_m, i.y_m]},
+                "geometry": None,
                 "properties": {
                     "id": i.id, "class": i.class_name, "confidence": i.confidence,
+                    "x_m": i.x_m, "y_m": i.y_m,
                     "observations": i.observations, "icon_crop": i.crop_icon,
                 },
             }

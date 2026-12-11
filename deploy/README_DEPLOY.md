@@ -29,8 +29,8 @@
 1. Генерирует локальный ключ `~/.ssh/id_ed25519` (если его ещё нет) и прописывает его в `~/.ssh/authorized_keys` на сервере через `/usr/bin/expect` (пароль передаётся через `$env(SSH_PASS)` — спецсимволы полностью безопасны).
 2. Проводит аппаратный аудит сервера (OS, CPU/ядра, RAM, NVIDIA GPU, Intel iGPU/NPU, статус `tailscale`).
 3. Синхронизирует проект в `~/tech-tsundere`, создаёт `.venv`, ставит **CUDA PyTorch** (при наличии NVIDIA GPU) либо **CPU PyTorch + OpenVINO** (на `x86_64` Linux) с автоматическим экспортом `yolo26n` (и `yolo26x` при наличии ≥8 ГБ RAM или флага `--export-yolo26x`) в формат OpenVINO и оптимальными `OMP_NUM_THREADS` / `MKL_NUM_THREADS`.
-4. Регистрирует и запускает systemd-сервис `/etc/systemd/system/tech-tsundere.service` (`Restart=always`, `RestartSec=2`) и проверяет `http://127.0.0.1:8080/api/live/state`.
-5. Публикует сервер в интернет через **Tailscale Funnel** (`https://miwifi-rd04-srv.tail9832cb.ts.net`), а если Funnel отключён в ACL вашей сети — автоматически разворачивает **Cloudflare Quick Tunnel** (`tech-tsundere-tunnel.service`) и сохраняет актуальную публичную ссылку `https://*.trycloudflare.com` в `~/tech-tsundere/public_url.txt` для отображения в шапке Web UI.
+4. Регистрирует и запускает systemd-сервис `/etc/systemd/system/tech-tsundere.service` (`Restart=always`, `RestartSec=2`) и проверяет `http://127.0.0.1:8080/healthz`.
+5. По запросу публикует изолированный симулятор в интернет через **Tailscale Funnel** (`https://miwifi-rd04-srv.tail9832cb.ts.net`), а если Funnel отключён в ACL вашей сети — автоматически разворачивает **Cloudflare Quick Tunnel** (`tech-tsundere-tunnel.service`) и сохраняет актуальную публичную ссылку `https://*.trycloudflare.com` в `~/tech-tsundere/public_url.txt` для отображения в шапке Web UI.
 
 ### Запуск через переменные окружения (рекомендуется, без пароля в истории shell)
 
@@ -57,10 +57,14 @@ python3 deploy/deploy_tailscale.py \
 ```
 
 Режимы `--public`:
-- `funnel` *(по умолчанию)* — включает Tailscale Funnel (`https://miwifi-rd04-srv.tail9832cb.ts.net`), при недоступности ACL автоматически поднимает Cloudflare Quick Tunnel.
+- `funnel` — включает Tailscale Funnel (`https://miwifi-rd04-srv.tail9832cb.ts.net`), при недоступности ACL автоматически поднимает Cloudflare Quick Tunnel.
 - `cloudflare` — сразу поднимает публичный HTTPS-туннель `https://*.trycloudflare.com`.
 - `both` — одновременно включает Tailscale Funnel/Serve и Cloudflare Quick Tunnel.
-- `none` — оставляет доступ только внутри защищённой сети Tailscale (`http://100.74.154.125:8080`).
+- none (по умолчанию) — рабочая станция на IP интерфейса Tailscale. Если интерфейс недоступен, сервис слушает только 127.0.0.1.
+
+Для удалённого входа задайте STATION_TOKEN в защищённом /etc/tech-tsundere.env и перезапустите сервис. Имя пользователя в браузере — operator, пароль — значение токена. Для полевого ретранслятора задайте отдельный RELAY_TOKEN на станции и на ноутбуке. Подключайте рабочие клиенты через доверенный HTTPS или закрытую сеть Tailscale.
+
+Режимы funnel, cloudflare и both публикуют только симулятор с отдельным временным каталогом данных. При переходе со старого публичного деплоя на рабочую станцию уберите ранее настроенные публичные туннели к её порту.
 
 ---
 
@@ -74,7 +78,7 @@ python3 deploy/deploy_tailscale.py \
 ```bash
 # Через публичный HTTPS (Tailscale Funnel или Cloudflare Quick Tunnel):
 python3 ground_station/gui/uplink_relay.py \
-    --server https://miwifi-rd04-srv.tail9832cb.ts.net \
+    --server http://100.74.154.125:8080 \
     --drone-host 10.42.0.1 \
     --drone-port 8866
 
@@ -92,7 +96,7 @@ from ground_station.gui.uplink_relay import UplinkRelayClient
 
 relay = UplinkRelayClient()
 relay.start(
-    server_url="https://miwifi-rd04-srv.tail9832cb.ts.net",
+    server_url="http://100.74.154.125:8080",
     drone_host="10.42.0.1",
     drone_port=8866,
     token="",

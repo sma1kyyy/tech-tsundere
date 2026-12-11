@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Геопривязка карты — Цундере</title>
+  <style>
+    body { font: 1rem system-ui; margin: 3rem auto; max-width: 32rem; padding: 0 1rem; }
+    label { display: grid; gap: .3rem; margin-bottom: 1rem; }
+    input, button { font: inherit; padding: .5rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Геопривязка карты</h1>
+    <p>Укажите координаты начала локальной карты и азимут её оси +Y.</p>
+    <form action="/api/vision/export.geojson" method="get">
+      <input type="hidden" name="run" value="{{RUN}}">
+      <label>Широта начала карты, ° <input name="lat" type="number" step="any" min="-90" max="90" required></label>
+      <label>Долгота начала карты, ° <input name="lon" type="number" step="any" min="-180" max="180" required></label>
+      <label>Азимут +Y от севера по часовой стрелке, ° <input name="heading" type="number" step="any" min="0" max="360" required></label>
+      <button>Скачать GeoJSON</button>
+    </form>
+  </main>
+</body>
+</html>

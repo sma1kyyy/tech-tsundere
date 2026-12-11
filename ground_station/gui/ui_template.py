@@ -3534,30 +3534,6 @@ function downloadBlob(filename, mime, content) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function buildGeoJSONFromItems(items, runName = 'live_session') {
-  return JSON.stringify({
-    type: 'FeatureCollection',
-    name: `tsundere_waste_map_${runName}`,
-    features: items.map(it => {
-      const c = getItemCoords(it);
-      return {
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: [Number(c.x.toFixed(3)), Number(c.y.toFixed(3))] },
-        properties: {
-          id: it.id,
-          class_name: it.class || it.class_name || 'waste',
-          confidence: Number((it.conf ?? it.confidence ?? 0).toFixed(3)),
-          fwd_m: Number(c.fwd.toFixed(3)),
-          right_m: Number(c.right.toFixed(3)),
-          camera: it.camera || it.source || 'MAIN',
-          observations: it.observations || 1,
-          time: it.time || '',
-        },
-      };
-    }),
-  }, null, 2);
-}
-
 function buildCSVFromItems(items) {
   const header = 'id,class_name,confidence,x_m,y_m,fwd_m,right_m,camera,observations,time';
   const rows = items.map(it => {
@@ -3575,8 +3551,7 @@ function exportLiveGeoJSON() {
     showToast('Нет данных для экспорта', 'Сначала зафиксируйте объекты мусора на карте', 'warn');
     return;
   }
-  downloadBlob(`tsundere_live_map_${Date.now()}.geojson`, 'application/geo+json;charset=utf-8', buildGeoJSONFromItems(state.livePinnedItems));
-  showToast('GeoJSON сохранён', `Экспортировано объектов: ${state.livePinnedItems.length}`, 'ok');
+  window.location.assign('/map/export');
 }
 
 function exportLiveCSV() {
@@ -4970,9 +4945,7 @@ function downloadArchiveGeoJSON() {
     showToast('Нет объектов', 'В выбранном вылете нет картографированных находок', 'warn');
     return;
   }
-  const content = run.geojson ? JSON.stringify(run.geojson, null, 2) : buildGeoJSONFromItems(run.items, run.run);
-  downloadBlob(`waste_map_${run.run}.geojson`, 'application/geo+json;charset=utf-8', content);
-  showToast('GeoJSON скачан', `Файл waste_map_${run.run}.geojson`, 'ok');
+  window.location.assign('/map/export?run=' + encodeURIComponent(run.run));
 }
 
 function downloadArchiveCSV() {

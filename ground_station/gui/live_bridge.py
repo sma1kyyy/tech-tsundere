@@ -37,13 +37,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ground_station.gui.sim_engine import PioneerSimulator  # noqa: E402
-from ground_station.gui.uplink_relay import UplinkRelayClient, normalize_server_url  # noqa: E402
+from ground_station.gui.uplink_relay import UplinkRelayClient, fetch_drone_snapshot, normalize_server_url  # noqa: E402
 from ground_station.mapping.mapper import CameraModel  # noqa: E402
 
 DEFAULT_RECEIVED_DIR = ROOT / "pioneer_kit" / "received"
 LIVE_CAPTURES_DIR = DEFAULT_RECEIVED_DIR / "live_session"
 
 AGENT_REQUIRED_VERSION = "v3-dualcam-softland"
+MAP_SAMPLE_MAX_AGE_S = 3.0
+FRAME_POSE_MAX_SKEW_S = 0.75
 MIN_PREFLIGHT_BATTERY_V = 7.42
 RELAY_ACTIVE_TTL_S = 4.5
 AUTO_PIN_INTERVAL_S = 0.9
@@ -424,7 +426,7 @@ def _ensure_bgr(img: Any) -> Any:
 
 # --------------------------------------------------------------------------- Live V3 Drone + Dual-Cam YOLO26 Bridge
 class DroneBridge:
-    def __init__(self, received_dir: Optional[Path] = None, sim_enabled: bool = False) -> None:
+    def __init__(self, received_dir: Optional[Path] = None, sim_enabled: bool = False, *, simulator_only: bool = False) -> None:
         self.received_dir = (received_dir or DEFAULT_RECEIVED_DIR).resolve()
         self.live_captures_dir = self.received_dir / "live_session"
 
@@ -440,7 +442,7 @@ class DroneBridge:
 
         # 1. Interactive 3D Dual-Camera Simulator
         self.sim = PioneerSimulator()
-        self.sim_enabled: bool = bool(sim_enabled)
+        self.sim_enabled = bool(sim_enabled or simulator_only)
 
         # 2. Cloud Relay Receiver (public server accepting POST /api/relay/push)
         self._relay_lock = threading.Lock()
@@ -449,6 +451,7 @@ class DroneBridge:
         self._relay_status: Optional[Dict[str, Any]] = None
         self._relay_main_bgr: Any = None
         self._relay_opt_bgr: Any = None
+        self._relay_poses: Dict[str, Any] = {}
         self._relay_main_ts: float = 0.0
         self._relay_opt_ts: float = 0.0
         self._relay_cmd_queue: deque[Dict[str, Any]] = deque(maxlen=50)
@@ -473,9 +476,10 @@ class DroneBridge:
         self._auto_bootstrapping = False
         self._last_auto_bootstrap_ts: float = -100.0
         self._outbox_thread = threading.Thread(target=self._outbox_sync_loop, name="bridge-outbox-sync", daemon=True)
-        self._outbox_thread.start()
         self._autoboot_thread = threading.Thread(target=self._auto_bootstrap_loop, name="bridge-auto-bootstrap", daemon=True)
-        self._autoboot_thread.start()
+        if not simulator_only:
+            self._outbox_thread.start()
+            self._autoboot_thread.start()
 
         # Live Vision + Async YOLO26 state
         self._cached_devices: Optional[List[str]] = None
@@ -502,6 +506,10 @@ class DroneBridge:
         self._latest_main_mjpeg: Optional[bytes] = None
         self._latest_mjpeg: Optional[bytes] = None
         self._latest_opt_mjpeg: Optional[bytes] = None
+        self._frame_metadata: Dict[str, Tuple[Optional[Dict[str, Any]], float]] = {}
+        self._pin_samples: Dict[str, Tuple[Any, List[Dict[str, Any]], Dict[str, Any], float]] = {}
+        self._vision_generation = 0
+        self._capture_source = ""
         self._raw_main_bgr: Any = None
         self._raw_opt_bgr: Any = None
         self._latest_raw_bgr: Any = None
@@ -677,6 +685,7 @@ class DroneBridge:
                 }
             res = self.relay_client.start(
                 server_url=server_url,
+                token=os.environ.get("RELAY_TOKEN", "").strip(),
                 drone_host=self.host,
                 drone_port=self.agent_port,
             )
@@ -690,10 +699,6 @@ class DroneBridge:
         """Принимает пакет телеметрии + кадров MAIN/OPT от полевого UplinkRelayClient и отдаёт очередь команд."""
         import cv2
         import numpy as np
-
-        expected_token = os.environ.get("RELAY_TOKEN", "").strip()
-        if expected_token and str(payload.get("token") or "") != expected_token:
-            return {"ok": False, "error": "Invalid relay token", "commands": []}
 
         main_bgr = None
         opt_bgr = None
@@ -736,9 +741,11 @@ class DroneBridge:
                 self._relay_opt_ts = 0.0
 
             if main_bgr is not None:
+                self._relay_poses["main"] = payload.get("main_pose")
                 self._relay_main_bgr = main_bgr
                 self._relay_main_ts = now_ts
             if opt_bgr is not None:
+                self._relay_poses["opt"] = payload.get("opt_pose")
                 self._relay_opt_bgr = opt_bgr
                 self._relay_opt_ts = now_ts
 
@@ -783,6 +790,9 @@ class DroneBridge:
         req_headers: Dict[str, str] = {"Connection": "close"}
         if headers:
             req_headers.update(headers)
+        control_token = os.environ.get("DRONE_CONTROL_TOKEN", "").strip()
+        if method.upper() == "POST" and control_token:
+            req_headers["Authorization"] = f"Bearer {control_token}"
         if body is not None and "Content-Length" not in req_headers:
             req_headers["Content-Length"] = str(len(body))
         conn = http.client.HTTPConnection(self.host, self.agent_port, timeout=timeout)
@@ -1335,6 +1345,7 @@ class DroneBridge:
                     }
                 if (
                     cur_st.get("agent_version") == AGENT_REQUIRED_VERSION
+                    and cur_st.get("snapshot_pose") is True
                     and cur_st.get("servo_int_fix") is True
                     and cur_st.get("arbitrary_start_fix") is True
                     and cur_st.get("nose_first_fix") is True
@@ -1453,7 +1464,8 @@ expect {{
             for _ in range(52):
                 if self.is_agent_alive():
                     cur_st = self._direct_status if isinstance(self._direct_status, dict) else self.agent_get_json("/status")
-                    if cur_st.get("agent_version") == AGENT_REQUIRED_VERSION:
+                    if (cur_st.get("agent_version") == AGENT_REQUIRED_VERSION
+                            and cur_st.get("snapshot_pose") is True):
                         self.sim_enabled = False
                         self._direct_status = cur_st
                         self._direct_last_ts = time.time()
@@ -1546,6 +1558,7 @@ expect {{
                     st = self._direct_status or {}
                     if (
                         st.get("agent_version") == AGENT_REQUIRED_VERSION
+                        and st.get("snapshot_pose") is True
                         and st.get("servo_int_fix") is True
                         and st.get("arbitrary_start_fix") is True
                         and st.get("nose_first_fix") is True
@@ -1636,6 +1649,9 @@ expect {{
             self.yolo_target = str(chosen_target).strip().lower()
         if auto_pin is not None:
             self.auto_pin = bool(auto_pin)
+        with self._frame_lock:
+            self._vision_generation += 1
+            self._pin_samples.clear()
         return self.vision_state()
 
     def vision_state(self) -> Dict[str, Any]:
@@ -1731,19 +1747,19 @@ expect {{
             self._yolo_thread = threading.Thread(target=self._yolo_loop, name="bridge-yolo", daemon=True)
             self._yolo_thread.start()
 
-    def _grab_http_bgr(self, path: str, timeout: float = 1.2) -> Tuple[Any, int]:
+    def _grab_camera_frame(self, camera: str, timeout: float) -> Tuple[Any, Optional[Dict[str, Any]]]:
         import cv2
         import numpy as np
 
-        try:
-            status, raw = self._drone_http_request("GET", path, timeout=timeout)
-            if status >= 400 or not raw:
-                return None, status
-            buf = np.frombuffer(raw, dtype=np.uint8)
-            img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
-            return _ensure_bgr(img), status
-        except Exception:
-            return None, 0
+        image, status, pose = fetch_drone_snapshot(
+            self.host, self.agent_port, f"/snapshot/{camera}.jpg", timeout)
+        if camera == "main" and not image and status in (404, 405, 501):
+            image, _, pose = fetch_drone_snapshot(self.host, self.agent_port, "/snapshot.jpg", timeout)
+        if not image:
+            return None, None
+
+        frame = cv2.imdecode(np.frombuffer(image, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        return _ensure_bgr(frame), pose
 
     @staticmethod
     def _draw_detections_and_hud(
@@ -1873,16 +1889,6 @@ expect {{
         cached_ping_ok = False
         cached_ping_ts = -10.0
 
-        def _grab_main_live() -> Any:
-            img, code = self._grab_http_bgr("/snapshot/main.jpg", timeout=1.1)
-            if img is None and code in (404, 405, 501):
-                img, _ = self._grab_http_bgr("/snapshot.jpg", timeout=1.1)
-            return img
-
-        def _grab_opt_live() -> Any:
-            img, _ = self._grab_http_bgr("/snapshot/opt.jpg", timeout=0.9)
-            return img
-
         cam_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bridge-cam")
         try:
             while self._vision_running and not self._closed:
@@ -1892,12 +1898,15 @@ expect {{
                 sim_main_dets: List[Dict[str, Any]] = []
                 sim_opt_dets: List[Dict[str, Any]] = []
                 mode_label = "DIRECT"
+                main_pose = opt_pose = None
+                main_received_at = opt_received_at = t0
 
                 try:
                     if self.sim_enabled:
                         mode_label = "SIM 3D"
-                        main_bgr, sim_main_dets = self.sim.render_main_frame()
-                        opt_bgr, sim_opt_dets = self.sim.render_opt_frame()
+                        main_pose = opt_pose = self.sim.get_status()
+                        main_bgr, sim_main_dets = self.sim.render_main_frame(main_pose)
+                        opt_bgr, sim_opt_dets = self.sim.render_opt_frame(opt_pose)
 
                     elif self.is_relay_receiving():
                         mode_label = "CLOUD RELAY"
@@ -1906,12 +1915,16 @@ expect {{
                             if self._relay_main_bgr is not None:
                                 if (now_wall - self._relay_main_ts) < RELAY_ACTIVE_TTL_S:
                                     main_bgr = self._relay_main_bgr.copy()
+                                    main_pose = self._relay_poses.get("main")
+                                    main_received_at = t0 - (now_wall - self._relay_main_ts)
                                 else:
                                     self._relay_main_bgr = None
                                     self._relay_main_ts = 0.0
                             if self._relay_opt_bgr is not None:
                                 if (now_wall - self._relay_opt_ts) < RELAY_ACTIVE_TTL_S:
                                     opt_bgr = self._relay_opt_bgr.copy()
+                                    opt_pose = self._relay_poses.get("opt")
+                                    opt_received_at = t0 - (now_wall - self._relay_opt_ts)
                                 else:
                                     self._relay_opt_bgr = None
                                     self._relay_opt_ts = 0.0
@@ -1938,10 +1951,10 @@ expect {{
                                 continue
 
                         # Параллельный HTTP-захват двух камер с бортового агента (:8866)
-                        fut_main = cam_pool.submit(_grab_main_live)
-                        fut_opt = cam_pool.submit(_grab_opt_live)
-                        main_bgr = fut_main.result()
-                        opt_bgr = fut_opt.result()
+                        fut_main = cam_pool.submit(self._grab_camera_frame, "main", 1.1)
+                        fut_opt = cam_pool.submit(self._grab_camera_frame, "opt", 0.9)
+                        main_bgr, main_pose = fut_main.result()
+                        opt_bgr, opt_pose = fut_opt.result()
 
                 except Exception as exc:
                     self._stream_error = str(exc)
@@ -1963,8 +1976,6 @@ expect {{
                 self._stream_error = ""
 
                 with self._frame_lock:
-                    self._sim_main_dets = sim_main_dets
-                    self._sim_opt_dets = sim_opt_dets
                     if self.sim_enabled and self.yolo_enabled and not self._yolo_ready:
                         self._detections_main = self._filter_sim_dets(sim_main_dets, "main")
                         self._detections_opt = self._filter_sim_dets(sim_opt_dets, "opt")
@@ -2077,8 +2088,18 @@ expect {{
                         self._opt_fps = round(opt_frames / (now - t_fps), 1)
 
                 with self._frame_lock:
+                    if (mode_label == "SIM 3D") != self.sim_enabled:
+                        continue
+                    if mode_label != self._capture_source:
+                        self._capture_source = mode_label
+                        self._vision_generation += 1
+                        self._pin_samples.clear()
+                        self._detections_main = []
+                        self._detections_opt = []
                     if main_bgr is not None:
+                        self._sim_main_dets = sim_main_dets
                         self._raw_main_bgr = main_bgr
+                        self._frame_metadata["main"] = (main_pose, main_received_at)
                         self._latest_raw_bgr = main_bgr
                         self._main_connected = True
                         if enc_main is not None:
@@ -2090,7 +2111,9 @@ expect {{
                         self._main_connected = False
 
                     if opt_bgr is not None:
+                        self._sim_opt_dets = sim_opt_dets
                         self._raw_opt_bgr = opt_bgr
+                        self._frame_metadata["opt"] = (opt_pose, opt_received_at)
                         if main_bgr is None:
                             self._latest_raw_bgr = opt_bgr
                         self._opt_connected = True
@@ -2181,6 +2204,9 @@ expect {{
 
             with self._frame_lock:
                 stream_active = self._stream_connected
+                generation = self._vision_generation
+                simulated = self._capture_source == "SIM 3D"
+                frame_metadata = dict(self._frame_metadata)
                 main_frame = self._raw_main_bgr.copy() if (self._main_connected and self._raw_main_bgr is not None) else None
                 opt_frame = self._raw_opt_bgr.copy() if (self._opt_connected and self._raw_opt_bgr is not None) else None
                 sim_main = list(self._sim_main_dets)
@@ -2220,53 +2246,61 @@ expect {{
             chosen_sim = sim_main if cam_to_run == "main" else sim_opt
 
             try:
-                yolo_dets, ms = self._predict_single_frame(chosen_frame, cam_to_run)
-                if self.sim_enabled:
-                    final_dets = self._merge_with_sim_dets(yolo_dets, chosen_sim, cam_to_run)
+                detections, elapsed_ms = self._predict_single_frame(chosen_frame, cam_to_run)
+                if simulated:
+                    detections = self._merge_with_sim_dets(detections, chosen_sim, cam_to_run)
+                ready = True
+            except Exception as error:
+                self._stream_error = f"YOLO: {error}"
+                detections = self._filter_sim_dets(chosen_sim, cam_to_run) if simulated else []
+                elapsed_ms, ready = 0.0, False
+
+            pose, received_at = frame_metadata.get(cam_to_run, (None, 0.0))
+            with self._frame_lock:
+                if generation != self._vision_generation or simulated != self.sim_enabled:
+                    continue
+                self._yolo_ms = elapsed_ms
+                self._yolo_ready = ready
+                if cam_to_run == "main":
+                    self._detections_main = detections
                 else:
-                    final_dets = yolo_dets
+                    self._detections_opt = detections
+                self._pin_samples.pop(cam_to_run, None)
+                if self._has_frame_pose(pose, simulated):
+                    self._pin_samples[cam_to_run] = chosen_frame, detections, pose, received_at
 
-                with self._frame_lock:
-                    self._yolo_ms = ms
-                    self._yolo_ready = True
-                    if cam_to_run == "main":
-                        self._detections_main = final_dets
-                    else:
-                        self._detections_opt = final_dets
-            except Exception as exc:
-                self._stream_error = f"YOLO: {exc}"
-                if self.sim_enabled:
-                    fallback = self._filter_sim_dets(chosen_sim, cam_to_run)
-                    with self._frame_lock:
-                        if cam_to_run == "main":
-                            self._detections_main = fallback
-                        else:
-                            self._detections_opt = fallback
-                time.sleep(0.25)
-                continue
+            if (self.auto_pin and detections and pose and pose.get("fly_state") == "IN_SKY"
+                    and time.monotonic() - self._last_auto_pin_ts >= AUTO_PIN_INTERVAL_S):
+                self._last_auto_pin_ts = time.monotonic()
+                try:
+                    self.capture_and_pin_detections(save_full_snapshot=False)
+                except OSError as error:
+                    self._stream_error = f"Map capture failed: {error}"
 
-            # Auto-Pin мусора с Spatial NMS (0.28 м) во время полёта (IN_SKY):
-            # Когда MAIN смотрит прямо по курсу (+10°), мусор на полу сканирует и пинит строго нижняя камера OPT (-90°)!
-            if self.auto_pin and (time.monotonic() - self._last_auto_pin_ts) >= AUTO_PIN_INTERVAL_S:
-                st = self._fast_cached_drone_status()
-                cur_g = float(st.get("gimbal_deg", 10.0)) if isinstance(st, dict) and st.get("gimbal_deg") is not None else 10.0
-                with self._frame_lock:
-                    if cur_g >= -20.0 and self._opt_connected:
-                        has_dets = bool(self.yolo_target in ("opt", "both") and self._detections_opt)
-                    else:
-                        has_dets = bool(
-                            (self.yolo_target in ("main", "both") and self._detections_main)
-                            or (self.yolo_target in ("opt", "both") and self._detections_opt)
-                        )
-                if has_dets and st and st.get("fly_state") == "IN_SKY":
-                    self._last_auto_pin_ts = time.monotonic()
-                    try:
-                        pin_cam = "opt" if (cur_g >= -20.0 and self._opt_connected) else "auto"
-                        self.capture_and_pin_detections(camera=pin_cam, save_full_snapshot=False)
-                    except Exception:
-                        pass
+            time.sleep(0.015 if ready else 0.25)
 
-            time.sleep(0.015)
+    @staticmethod
+    def _has_frame_pose(pose: Optional[Dict[str, Any]], simulated: bool) -> bool:
+        if not isinstance(pose, dict) or pose.get("nav_status") != "OK":
+            return False
+        if not simulated:
+            captured_at, telemetry_time = pose.get("captured_at"), pose.get("time")
+            if not all(isinstance(value, (int, float)) and math.isfinite(value)
+                       for value in (captured_at, telemetry_time)):
+                return False
+            if not 0 <= captured_at - telemetry_time <= FRAME_POSE_MAX_SKEW_S:
+                return False
+
+        position = pose.get("nose_position")
+        if not isinstance(position, (list, tuple)) or len(position) < 3:
+            return False
+        height = pose.get("dist_m")
+        if not isinstance(height, (int, float)) or not math.isfinite(height) or height <= 0.25:
+            height = position[2]
+        reference_yaw = pose.get("cage_yaw0_deg", pose.get("yaw0_deg", 0.0))
+        return (all(isinstance(value, (int, float)) and math.isfinite(value)
+                    for value in (*position[:2], height, pose.get("gimbal_deg"), pose.get("yaw_deg"), reference_yaw))
+                and height > 0.25)
 
     def _fast_cached_drone_status(self) -> Optional[Dict[str, Any]]:
         if self.sim_enabled:
@@ -2413,70 +2447,29 @@ expect {{
         """
         import cv2
 
-        req_cam = (camera or "auto").strip().lower()
+        requested_camera = (camera or "auto").strip().lower()
+        now = time.monotonic()
         with self._frame_lock:
-            main_frame = self._raw_main_bgr.copy() if (self._main_connected and self._raw_main_bgr is not None) else None
-            opt_frame = self._raw_opt_bgr.copy() if (self._opt_connected and self._raw_opt_bgr is not None) else None
-            main_dets = list(self._detections_main)
-            opt_dets = list(self._detections_opt)
+            if not self.yolo_enabled or (self._capture_source == "SIM 3D") != self.sim_enabled:
+                return {"ok": False, "error": "Нет актуальных детекций"}
+            sources = [
+                (name, frame, detections, pose)
+                for name, (frame, detections, pose, received_at) in self._pin_samples.items()
+                if now - received_at <= MAP_SAMPLE_MAX_AGE_S
+                and (self._main_connected if name == "main" else self._opt_connected)
+                and (self.yolo_target == "both" or self.yolo_target == name)
+                and (requested_camera in ("auto", "both", name))
+                and (save_full_snapshot or pose.get("fly_state") == "IN_SKY")
+            ]
 
-        # Проверяем текущий угол подвеса MAIN: если MAIN смотрит прямо по горизонту (>= -20°),
-        # то для картографирования МУСОРА НА ПОЛУ в режиме "auto" берём строго нижнюю камеру OPT (-90° Надир)!
-        st_pre = self._fast_cached_drone_status()
-        pre_gimbal = float(st_pre["gimbal_deg"]) if isinstance(st_pre, dict) and st_pre.get("gimbal_deg") is not None else 10.0
-
-        sources: List[Tuple[str, Any, List[Dict[str, Any]]]] = []
-        if req_cam == "main":
-            if main_frame is not None:
-                sources.append(("main", main_frame, main_dets))
-        elif req_cam == "opt":
-            if opt_frame is not None:
-                sources.append(("opt", opt_frame, opt_dets))
-        else:  # "auto" / "both"
-            if pre_gimbal >= -20.0 and opt_frame is not None:
-                # MAIN (+10°) работает как курсовой радар препятствий/сетки, а OPT (-90°) сканирует мусор на полу
-                sources.append(("opt", opt_frame, opt_dets))
-            else:
-                if main_frame is not None and (self.yolo_target in ("main", "both") or opt_frame is None):
-                    sources.append(("main", main_frame, main_dets))
-                if opt_frame is not None and (self.yolo_target in ("opt", "both") or main_frame is None):
-                    if all(s[0] != "opt" for s in sources):
-                        sources.append(("opt", opt_frame, opt_dets))
-
+        if requested_camera == "auto" and any(name == "opt" for name, *_ in sources):
+            sources = [entry for entry in sources if entry[0] == "opt" or entry[3]["gimbal_deg"] < -20.0]
         if not sources:
-            return {"ok": False, "error": "Нет активного видеокадра с камер MAIN/OPT"}
+            return {"ok": False, "error": "Нет детекций с актуальной позой камеры"}
 
         self.live_captures_dir.mkdir(parents=True, exist_ok=True)
         crops_dir = self.live_captures_dir / "crops"
         crops_dir.mkdir(exist_ok=True)
-
-        # Поза дрона относительно центра клетки [fwd_m, right_m, dz], курс и текущий угол сервоподвеса MAIN
-        drone_fwd, drone_right, dz, gimbal_deg = 0.0, 0.0, 1.35, -80.0
-        delta_yaw_deg = 0.0
-        st = self._fast_cached_drone_status()
-        if isinstance(st, dict):
-            if st.get("gimbal_deg") is not None:
-                gimbal_deg = float(st["gimbal_deg"])
-            cur_yaw = st.get("yaw_deg")
-            ref_yaw = st.get("cage_yaw0_deg", st.get("yaw0_deg"))
-            if isinstance(cur_yaw, (int, float)) and isinstance(ref_yaw, (int, float)):
-                delta_yaw_deg = float(cur_yaw) - float(ref_yaw)
-            nose = st.get("nose_position")
-            rel = st.get("rel_position")
-            raw_z = 0.0
-            if isinstance(nose, (list, tuple)) and len(nose) >= 3:
-                drone_fwd = float(nose[0])
-                drone_right = float(nose[1])
-                raw_z = float(nose[2])
-            elif isinstance(rel, (list, tuple)) and len(rel) >= 3:
-                drone_fwd = float(rel[0])
-                drone_right = -float(rel[1])
-                raw_z = float(rel[2])
-            dist_val = st.get("dist_m")
-            if isinstance(dist_val, (int, float)) and dist_val > 0.25:
-                dz = float(dist_val)
-            elif raw_z > 0.25:
-                dz = raw_z
 
         snap_url = ""
         if save_full_snapshot:
@@ -2488,7 +2481,12 @@ expect {{
         updated_count = 0
         now_hms = time.strftime("%H:%M:%S")
 
-        for cam_name, frame, dets in sources:
+        for cam_name, frame, dets, pose in sources:
+            drone_fwd, drone_right, height = pose["nose_position"][:3]
+            distance = pose.get("dist_m")
+            dz = distance if isinstance(distance, (int, float)) and math.isfinite(distance) and distance > 0.25 else height
+            gimbal_deg = pose["gimbal_deg"]
+            delta_yaw_deg = pose["yaw_deg"] - pose.get("cage_yaw0_deg", pose.get("yaw0_deg", 0.0))
             h, w = frame.shape[:2]
             if cam_name == "opt":
                 cam_model = CameraModel.from_fov(w, h, fov_h_deg=84.0, gimbal_deg=-90.0, forward_deg=90.0)

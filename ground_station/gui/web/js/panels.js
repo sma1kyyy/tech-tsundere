@@ -2386,7 +2386,7 @@ function createRk3576CoreSpec() {
           <button type="button" class="hp-btn hp-btn-xs hp-btn-cyan" data-act="detect-run">${iconSvg('cpu', 12)} <span>ДЕТЕКЦИЯ YOLO26</span></button>
         </div>
         <div class="hp-btn-row hp-mt-xs">
-          <a class="hp-btn hp-btn-xs mono" data-role="geojson-link" href="${esc(resolveExportUrl('exportGeoJsonUrl', '/api/vision/export.geojson'))}" download="tsundere_live_map.geojson">
+          <a class="hp-btn hp-btn-xs mono" data-role="geojson-link" href="${esc(resolveExportUrl('exportGeoJsonUrl', '/map/export'))}">
             ${iconSvg('download', 12)} <span>GEOJSON</span>
           </a>
           <a class="hp-btn hp-btn-xs mono" data-role="csv-link" href="${esc(resolveExportUrl('exportCsvUrl', '/api/vision/export.csv'))}" download="tsundere_live_map.csv">
@@ -2988,7 +2988,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
     `;
     radarMini = containerEl.querySelector('[data-hc-role="mini-radar"]');
   } else if (id === 'rk3576_core') {
-    const geoHref = '/api/vision/export.geojson';
+    const geoHref = '/map/export';
     containerEl.innerHTML = `
       <div class="hc-wrap" data-hc="rk3576_core">
         <div class="hc-head">
@@ -3003,7 +3003,7 @@ export function renderHoverCard(id, containerEl, initialState, ctx = {}) {
           <div class="hc-cell"><span class="k">ПОСЛЕДНЯЯ ФРАКЦИЯ</span><span class="v" data-hc-bind="latest">ОЖИДАНИЕ</span></div>
         </div>
         <div class="hc-actions">
-          <a class="hp-btn hp-btn-xs hp-btn-cyan mono" href="${geoHref}" download="tsundere_live_map.geojson">${iconSvg('download', 11)} <span>GEOJSON</span></a>
+          <a class="hp-btn hp-btn-xs hp-btn-cyan mono" href="${geoHref}">${iconSvg('download', 11)} <span>GEOJSON</span></a>
           <button type="button" class="hp-btn hp-btn-xs" data-hc-act="pin-opt">${iconSvg('pin', 11)} <span>ФИКСАЦИЯ</span></button>
         </div>
         <button type="button" class="hp-btn hp-btn-xs hp-btn-accent hc-open-btn" data-hc-act="open-full" data-action="open-panel">

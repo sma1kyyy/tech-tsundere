@@ -476,13 +476,13 @@ class PioneerSimulator:
         self._floor_tex = tex
         return tex
 
-    def render_opt_frame(self) -> Tuple[Any, List[Dict[str, Any]]]:
+    def render_opt_frame(self, pose: Optional[Dict[str, Any]] = None) -> Tuple[Any, List[Dict[str, Any]]]:
         """Рендерит нижнюю фиксированную камеру OPT (1280×800, -90° надир, global shutter)."""
         import cv2
         import numpy as np
 
         tex = self._ensure_floor_texture()
-        st = self.get_status()
+        st = self.get_status() if pose is None else pose if pose is None else pose
         fwd, right, z = st["nose_position"]
         eff_z = max(0.32, z)
         # Поле зрения нижней камеры OV9281 ~84° по горизонтали
@@ -525,7 +525,7 @@ class PioneerSimulator:
                 })
         return opt_bgr, dets
 
-    def render_main_frame(self) -> Tuple[Any, List[Dict[str, Any]]]:
+    def render_main_frame(self, pose: Optional[Dict[str, Any]] = None) -> Tuple[Any, List[Dict[str, Any]]]:
         """Рендерит основную камеру MAIN (1080×720, цветная OV13B10 на сервоподвесе -80°..+30°)."""
         import cv2
         import numpy as np

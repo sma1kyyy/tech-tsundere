@@ -1887,7 +1887,7 @@ function buildDefaultNodeHoverCard(hotspotId, bodyEl, initialStoreState) {
     <div class="hud-hc-list" data-hc="items"></div>
     <div class="hud-hc-actions">
       <button type="button" class="hud-hc-btn is-primary" data-act="pin">ЗАФИКСИРОВАТЬ ЦЕЛЬ</button>
-      <a class="hud-hc-btn" href="/api/vision/export.geojson" download="tsundere_live_map.geojson" data-act="geojson">GEOJSON ↓</a>
+      <a class="hud-hc-btn" href="/map/export" data-act="geojson">GEOJSON ↓</a>
     </div>
     <div class="hud-hc-status" data-hc="status"></div>
   `;

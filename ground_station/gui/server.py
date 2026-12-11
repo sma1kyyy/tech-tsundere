@@ -17,6 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import hmac
+from html import escape
+import os
+import tempfile
 import csv
 import inspect
 import io
@@ -29,7 +33,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Sequence
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -45,6 +49,7 @@ from ground_station.gui.live_bridge import (  # noqa: E402
 from ground_station.gui.ui_template import HTML_PAGE  # noqa: E402  (legacy: /legacy)
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+from ground_station.mapping.georeference import MapAnchor, finite_coordinate  # noqa: E402
 from ground_station.mapping.mapper import CameraModel  # noqa: E402
 
 DEFAULT_RECEIVED = ROOT / "pioneer_kit" / "received"
@@ -190,22 +195,26 @@ def load_run_payload(received_dir: Path, run_name: str) -> Optional[Dict[str, An
 
 
 # --------------------------------------------------------------------------- Export, Stitching & GSD Optics
-def build_live_geojson(items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def build_map_geojson(items: Sequence[Dict[str, Any]], anchor: MapAnchor, run: str = "live_session") -> Dict[str, Any]:
     features = []
     for it in items:
-        fwd = float(it.get("fwd_m", it.get("y_m", 0.0)) or 0.0)
-        right = float(it.get("right_m", it.get("x_m", 0.0)) or 0.0)
-        x_m = float(it.get("x_m", right) or 0.0)
-        y_m = float(it.get("y_m", fwd) or 0.0)
+        room_coordinates = it.get("coords_room_m") or {}
+        x_m = finite_coordinate(it.get("x_m", it.get("right_m", room_coordinates.get("x"))))
+        y_m = finite_coordinate(it.get("y_m", it.get("fwd_m", room_coordinates.get("y"))))
+        geometry = None
+        if x_m is not None and y_m is not None:
+            geometry = {"type": "Point", "coordinates": anchor.to_longitude_latitude(x_m, y_m)}
         features.append({
             "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [round(x_m, 3), round(y_m, 3)]},
+            "geometry": geometry,
             "properties": {
                 "id": it.get("id"),
                 "class_name": it.get("class") or it.get("class_name") or "waste",
                 "confidence": round(float(it.get("conf") or it.get("confidence") or 0.0), 3),
-                "fwd_m": round(fwd, 3),
-                "right_m": round(right, 3),
+                "x_m": x_m,
+                "y_m": y_m,
+                "fwd_m": finite_coordinate(it.get("fwd_m", y_m)),
+                "right_m": finite_coordinate(it.get("right_m", x_m)),
                 "camera": it.get("camera") or it.get("source") or "main",
                 "observations": int(it.get("observations") or 1),
                 "crop_url": it.get("crop_url") or it.get("crop_icon") or "",
@@ -214,8 +223,8 @@ def build_live_geojson(items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         })
     return {
         "type": "FeatureCollection",
-        "name": "tsundere_waste_map_live_session",
-        "crs_note": "local nose-aligned cage frame, meters (x=right_m, y=fwd_m)",
+        "name": f"tsundere_waste_map_{run}",
+        "georeference": {"origin_lat": anchor.lat, "origin_lon": anchor.lon, "y_azimuth_deg": anchor.heading},
         "features": features,
     }
 
@@ -538,21 +547,54 @@ def _build_preflight_summary(
 
 
 # --------------------------------------------------------------------------- HTTP Request Handler
-def make_handler(received_dir: Path, bridge: DroneBridge):
+PUBLIC_SIMULATOR_POSTS = frozenset({
+    "/api/drone/gimbal", "/api/drone/gimbal/sweep", "/api/drone/led",
+    "/api/drone/flight/start_point", "/api/drone/flight/takeoff",
+    "/api/drone/flight/nudge", "/api/drone/flight/obstacle_brake",
+    "/api/drone/mission/start", "/api/drone/mission/stop",
+    "/api/vision/pin", "/api/vision/clear", "/api/calibration/gsd",
+})
+
+
+def make_handler(received_dir: Path, bridge: DroneBridge, *, public_simulator: bool = False):
+    from ground_station.gui.access import check_operator_access, check_request_origin
+
+    station_token = os.environ.get("STATION_TOKEN", "").strip()
+    relay_token = os.environ.get("RELAY_TOKEN", "").strip()
     received_root = received_dir.resolve()
 
     class Handler(BaseHTTPRequestHandler):
-        def _send_cors(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Relay-Token")
+        def _check_station_access(self, path: str) -> bool:
+            if public_simulator and self.command == "GET":
+                return True
+            if not check_request_origin(self):
+                self._send_json({"ok": False, "error": "Запрос с другого сайта отклонён"}, 403)
+                return False
+            if public_simulator:
+                if self.command == "POST" and path not in PUBLIC_SIMULATOR_POSTS:
+                    self._send_json({"ok": False, "error": "Действие недоступно в публичном симуляторе"}, 403)
+                    return False
+                return True
+            if self.command == "POST" and path == "/api/relay/push":
+                supplied_token = self.headers.get("X-Relay-Token", "")
+                if relay_token and hmac.compare_digest(supplied_token.encode(), relay_token.encode()):
+                    return True
+                self._send_json({"ok": False, "error": "Требуется токен ретранслятора"}, 403)
+                return False
+            if check_operator_access(self, station_token):
+                return True
+
+            status = 401 if station_token else 403
+            self._send_json({"ok": False, "error": "Требуется доступ оператора"}, status)
+            return False
 
         def _send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Basic realm="Tech Tsundere"')
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self._send_cors()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -562,7 +604,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "no-store")
-            self._send_cors()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -572,7 +613,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-cache")
-            self._send_cors()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -589,7 +629,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
             self.send_header("Age", "0")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
             self.send_header("Pragma", "no-cache")
-            self._send_cors()
             self.send_header("Connection", "close")
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
@@ -620,11 +659,22 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self._send_cors()
             self.end_headers()
 
         def do_GET(self) -> None:
             path = unquote(urlparse(self.path).path)
+            if path == "/healthz":
+                self._send_json({"ok": True})
+                return
+            if not self._check_station_access(path):
+                return
+
+            if public_simulator and path == "/api/wifi/current":
+                self._send_json({"mode": "simulator", "sim_enabled": True, "relay_active": False})
+                return
+            if public_simulator and path == "/api/wifi/scan":
+                self._send_json({"networks": [], "source": "simulator"})
+                return
 
             if path in ("/", "/index.html"):
                 index = WEB_DIR / "index.html"
@@ -739,11 +789,37 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 self._serve_mjpeg("opt")
                 return
 
+            if path == "/map/export":
+                run = parse_qs(urlparse(self.path).query).get("run", [""])[0]
+                template = (WEB_DIR / "export_map.html").read_text(encoding="utf-8")
+                raw = template.replace("{{RUN}}", escape(run, quote=True)).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
             if path == "/api/vision/export.geojson":
-                with bridge._map_lock:
-                    items = list(bridge.live_map_items)
-                raw = json.dumps(build_live_geojson(items), ensure_ascii=False, indent=2).encode("utf-8")
-                self._send_download(raw, "application/geo+json; charset=utf-8", "tsundere_live_map.geojson")
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    anchor = MapAnchor.from_query(query)
+                except ValueError as error:
+                    self._send_json({"ok": False, "error": str(error)}, 400)
+                    return
+                run = query.get("run", [""])[0]
+                if run:
+                    payload = load_run_payload(received_root, run)
+                    if payload is None:
+                        self._send_json({"ok": False, "error": "Вылет не найден"}, 404)
+                        return
+                    items = payload["items"]
+                else:
+                    with bridge._map_lock:
+                        items = [dict(item) for item in bridge.live_map_items]
+                raw = json.dumps(build_map_geojson(items, anchor, run or "live_session"),
+                                 ensure_ascii=False, indent=2).encode("utf-8")
+                self._send_download(raw, "application/geo+json; charset=utf-8", "tsundere_map.geojson")
                 return
 
             if path == "/api/vision/export.csv":
@@ -773,7 +849,6 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
                 raw = target.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
-                self._send_cors()
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -783,6 +858,8 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def do_POST(self) -> None:
             path = unquote(urlparse(self.path).path)
+            if not self._check_station_access(path):
+                return
             try:
                 body = self._read_body()
             except Exception as exc:
@@ -987,13 +1064,20 @@ def main() -> None:
         default="",
         help="Автоматически запустить полевой ретранслятор (Wi-Fi Mac + камеры дрона) на удалённый сервер",
     )
+    parser.add_argument("--public-simulator", action="store_true",
+                        help="Изолированный симулятор для публичного доступа")
     args = parser.parse_args()
+    if args.public_simulator and args.relay_to.strip():
+        parser.error("--public-simulator cannot be used with --relay-to")
 
-    bridge = DroneBridge(received_dir=args.received, sim_enabled=args.sim)
+    demo_directory = tempfile.TemporaryDirectory(prefix="tsundere-simulator-") if args.public_simulator else None
+    received_dir = Path(demo_directory.name) if demo_directory else args.received
+    bridge = DroneBridge(received_dir=received_dir, sim_enabled=args.sim or args.public_simulator,
+                         simulator_only=args.public_simulator)
     if args.relay_to.strip():
         r_res = bridge.configure_relay_client(True, args.relay_to.strip())
         print(f"[tech-tsundere | Mac Relay] Автоподключение к облаку {args.relay_to.strip()}: {r_res.get('ok')}", flush=True)
-    server = ReusableHTTPServer((args.host, args.port), make_handler(args.received, bridge))
+    server = ReusableHTTPServer((args.host, args.port), make_handler(received_dir, bridge, public_simulator=args.public_simulator))
     sim_tag = " [3D-SIM ACTIVE]" if args.sim else ""
     print(f"[tech-tsundere | Цундере V3] Веб-сервис запущен: http://{args.host}:{args.port}{sim_tag}", flush=True)
     try:
@@ -1003,6 +1087,8 @@ def main() -> None:
     finally:
         server.server_close()
         bridge.close()
+        if demo_directory is not None:
+            demo_directory.cleanup()
 
 
 if __name__ == "__main__":

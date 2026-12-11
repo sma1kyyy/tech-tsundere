@@ -11,8 +11,8 @@
   3. Code Sync & Max-Power Virtualenv (rsync / tar over SSH -> ~/tech-tsundere, настройка .venv,
      CUDA PyTorch при наличии NVIDIA GPU либо CPU PyTorch + OpenVINO на x86_64 с автоэкспортом
      yolo26n / yolo26x в OpenVINO и оптимальными OMP_NUM_THREADS / MKL_NUM_THREADS).
-  4. Systemd-сервис `tech-tsundere.service` (автозапуск, Restart=always, проверка /api/live/state).
-  5. Публичный HTTPS-доступ в интернет: Tailscale Funnel (`tailscale funnel --bg 8080`)
+  4. Systemd-сервис `tech-tsundere.service` (автозапуск, Restart=always, проверка /healthz).
+  5. Публичный HTTPS-доступ к симулятору: Tailscale Funnel (`tailscale funnel --bg 8080`)
      + автоматический фоллбэк на Cloudflare Quick Tunnel (`tech-tsundere-tunnel.service`)
      с записью актуального URL в `~/tech-tsundere/public_url.txt` для отображения в шапке Web UI.
 
@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import base64
 import getpass
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -736,8 +737,14 @@ def install_systemd_service(
     remote_app_dir: str,
     port: int,
     opt_threads: int,
+    public_simulator: bool,
+    tailscale_ip: str,
 ) -> None:
     """Создаёт и запускает persistent systemd-юнит /etc/systemd/system/tech-tsundere.service."""
+    server_host = "127.0.0.1"
+    if not public_simulator and tailscale_ip:
+        server_host = str(IPv4Address(tailscale_ip))
+    simulator_flag = " --public-simulator" if public_simulator else ""
     unit_content = f"""[Unit]
 Description=Tech-Tsundere Geoscan Pioneer Mini 2 Live YOLO26 GCS & Uplink Relay Server
 After=network-online.target tailscaled.service
@@ -755,7 +762,8 @@ Environment="NUMEXPR_NUM_THREADS={opt_threads}"
 Environment="TORCH_NUM_THREADS={opt_threads}"
 Environment="YOLO_VERBOSE=False"
 Environment="PATH={remote_app_dir}/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart={remote_app_dir}/.venv/bin/python -u ground_station/gui/server.py --host 0.0.0.0 --port {int(port)}
+EnvironmentFile=-/etc/tech-tsundere.env
+ExecStart={remote_app_dir}/.venv/bin/python -u ground_station/gui/server.py --host {server_host} --port {int(port)}{simulator_flag}
 Restart=always
 RestartSec=2
 LimitNOFILE=65535
@@ -776,11 +784,11 @@ fi
 """
     session.run_sudo(install_sh, timeout=90)
 
-    # Проверяем подъём HTTP API на http://127.0.0.1:{port}/api/live/state
+    # Проверяем подъём HTTP API на адресе прослушивания сервиса
     verify_sh = f"""
 for i in $(seq 1 24); do
-    if curl -sf http://127.0.0.1:{int(port)}/api/live/state >/dev/null 2>&1; then
-        curl -sf http://127.0.0.1:{int(port)}/api/live/state
+    if curl -sf http://{server_host}:{int(port)}/healthz >/dev/null 2>&1; then
+        curl -sf http://{server_host}:{int(port)}/healthz
         exit 0
     fi
     sleep 0.5
@@ -791,10 +799,10 @@ exit 1
     if proc.returncode != 0:
         logs = session.run_sudo("journalctl -u tech-tsundere.service -n 50 --no-pager", check=False)
         raise RuntimeError(
-            f"Сервис tech-tsundere.service не ответил на http://127.0.0.1:{port}/api/live/state.\n"
+            f"Сервис tech-tsundere.service не ответил на http://{server_host}:{port}/healthz.\n"
             f"Лог systemd:\n{logs.stdout}\n{logs.stderr}"
         )
-    log_ok(f"tech-tsundere.service активен и отвечает на http://127.0.0.1:{port}/api/live/state")
+    log_ok(f"tech-tsundere.service активен и отвечает на http://{server_host}:{port}/healthz")
 
 
 # --------------------------------------------------------------------------- Step 5: Public Exposure
@@ -980,7 +988,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--public",
         choices=["funnel", "cloudflare", "both", "none"],
-        default="funnel",
+        default="none",
         help=(
             "Режим публикации в интернет: "
             "'funnel' (Tailscale Funnel с авто-фоллбэком на Cloudflare Quick Tunnel), "
@@ -1110,6 +1118,8 @@ def main() -> int:
         remote_app_dir=remote_app_dir,
         port=args.port,
         opt_threads=int(model_info.get("opt_threads") or 4),
+        public_simulator=args.public != "none",
+        tailscale_ip=str(probe.get("tailscale_ip") or ""),
     )
 
     # 5. Публикация в интернет (Tailscale Funnel + Cloudflare Quick Tunnel fallback)

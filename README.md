@@ -39,7 +39,7 @@
 4. **Облачный доступ через Tailscale / Интернет, полевой ретранслятор и 3D-симулятор:**
    - Автодеплой одной командой на удалённый сервер **`miwifi-rd04-srv.tail9832cb.ts.net`**:
      `python3 deploy/deploy_tailscale.py --host miwifi-rd04-srv.tail9832cb.ts.net --user <USER>`
-     настраивает SSH-ключи, `.venv` с ускорением CUDA / OpenVINO, `systemd`-сервис `tech-tsundere.service` и публичный HTTPS-доступ через **Tailscale Funnel** или **Cloudflare Quick Tunnel**.
+     настраивает SSH-ключи, `.venv` с ускорением CUDA / OpenVINO, `systemd`-сервис `tech-tsundere.service` и доступ по адресу Tailscale. Для публичной демонстрации симулятора выберите **Tailscale Funnel** или **Cloudflare Quick Tunnel**.
    - Полевой ретранслятор **`ground_station/gui/uplink_relay.py`** (чистый Python 3 stdlib) связывает ноутбук в поле (подключённый по Wi-Fi к дрону `10.42.0.1` и к интернету через iPhone USB / LTE) с облачным сервером: передаёт потоки обеих камер (`MAIN` + `OPT`), телеметрию и принимает команды управления в реальном времени.
    - Встроенный **двухкамерный 3D-симулятор (`sim_engine.py`)** рендерит перспективный вид клетки с сеткой ограждения и объектами мусора на `MAIN` (`1080×720`) и вид в надир на `OPT` (`1280×800`), позволяя жюри протестировать весь функционал с любого телефона или ноутбука по публичной ссылке даже без включённого дрона.
 
@@ -51,6 +51,10 @@
 - **Сшивка карты и детекция (`pioneer_kit/stitch.py`, `ground_station/vision/detect_mosaic.py`):** SIFT + RANSAC + feather-блендинг в общую карту `mosaic.jpg` (с автоматическим фолбэком в покадровый режим со Spatial NMS), нарезка кропов-иконок мусора (`crops/item_XXX.jpg`), расчёт локальных координат $(X, Y)$ в метрах, экспорт `annotated_map.jpg`, `room_map.jpg` и `detections.json` (GeoJSON).
 
 ---
+
+Удалённое управление требует `STATION_TOKEN`, полевой ретранслятор — отдельный `RELAY_TOKEN`. Публичный режим деплоя обслуживает только симулятор. Для GeoJSON укажите координаты начала локальной карты и азимут +Y. CSV сохраняет локальные метры.
+
+Бортовой режим инференса описан в [ONBOARD_OFFLINE.md](docs/ONBOARD_OFFLINE.md).
 
 ## Структура репозитория
 
@@ -136,18 +140,18 @@ python3 ground_station/gui/server.py --port 8080
 Подробности — `docs/INTERFACE_V3.md`. Прежний интерфейс доступен по `/legacy`. Флаг `?skip=1` — дрон сразу на площадке (киоск, проверка вёрстки).
 
 ### 2. Облачный деплой (Tailscale / Интернет) и полевой ретранслятор
-Развёртывание публичного сервера для демонстрации жюри с любого смартфона или ноутбука:
+Развёртывание рабочей станции и ретранслятора внутри сети Tailscale:
 ```bash
 # 1. Автодеплой на сервер в Tailscale (systemd + Tailscale Funnel / Cloudflare Tunnel):
 python3 deploy/deploy_tailscale.py \
     --host miwifi-rd04-srv.tail9832cb.ts.net \
     --user <USER> \
     --port 8080 \
-    --public funnel
+    --public none
 
 # 2. Запуск ретранслятора на полевом ноутбуке (Wi-Fi -> дрон 10.42.0.1, Интернет -> iPhone USB / LTE):
 python3 ground_station/gui/uplink_relay.py \
-    --server https://miwifi-rd04-srv.tail9832cb.ts.net \
+    --server http://100.74.154.125:8080 \
     --drone-host 10.42.0.1 \
     --drone-port 8866
 ```

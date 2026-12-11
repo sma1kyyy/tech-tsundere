@@ -39,15 +39,28 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 
 
-def _make_permissive_ssl_context() -> ssl.SSLContext:
-    """SSL-контекст для удалённого сервера (поддерживает Tailscale Funnel, Cloudflare и self-signed сертификаты)."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+SSL_CONTEXT = ssl.create_default_context()
 
 
-SSL_CONTEXT = _make_permissive_ssl_context()
+def fetch_drone_snapshot(host: str, port: int, path: str, timeout: float
+                         ) -> Tuple[Optional[bytes], int, Optional[dict]]:
+    connection = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        connection.request("GET", path, headers={"Accept": "image/jpeg", "Connection": "close"})
+        response = connection.getresponse()
+        image = response.read()
+        if response.status >= 400:
+            return None, response.status, None
+
+        try:
+            pose = json.loads(response.getheader("X-Frame-Pose", "null"))
+        except ValueError:
+            pose = None
+        return image or None, response.status, pose if isinstance(pose, dict) else None
+    except (OSError, http.client.HTTPException):
+        return None, 0, None
+    finally:
+        connection.close()
 
 
 def normalize_server_url(server_url: str) -> str:
@@ -297,33 +310,6 @@ class UplinkRelayClient:
             except Exception:
                 pass
 
-    def _fetch_drone_jpeg(self, path: str, timeout: float = 1.2) -> Tuple[Optional[bytes], int]:
-        """
-        Забирает JPEG-кадр с бортового агента напрямую через http.client.HTTPConnection.
-        Возвращает (jpeg_bytes | None, http_status_or_0).
-        """
-        norm_path = path if path.startswith("/") else f"/{path}"
-        conn = http.client.HTTPConnection(self._drone_host, self._drone_port, timeout=timeout)
-        try:
-            conn.request(
-                "GET",
-                norm_path,
-                headers={"Accept": "image/jpeg,*/*", "Connection": "close"},
-            )
-            resp = conn.getresponse()
-            data = resp.read()
-            status = int(resp.status)
-            if 200 <= status < 300:
-                return (data if data else None), status
-            return None, status
-        except Exception:
-            return None, 0
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
     def _compress_for_uplink(self, jpg_bytes: Optional[bytes], max_w: int = 640, quality: int = 62) -> Optional[bytes]:
         if not jpg_bytes or len(jpg_bytes) < 42000:
             return jpg_bytes
@@ -344,24 +330,14 @@ class UplinkRelayClient:
         except Exception:
             return jpg_bytes
 
-    def _fetch_main_camera(self, timeout: float = 1.2) -> Optional[bytes]:
-        """Забирает и облегчает кадр MAIN (/snapshot/main.jpg с фоллбэком на /snapshot.jpg)."""
-        main_jpg, code = self._fetch_drone_jpeg("/snapshot/main.jpg", timeout=timeout)
-        if main_jpg is None and code in (404, 405, 501):
-            main_jpg, _ = self._fetch_drone_jpeg("/snapshot.jpg", timeout=timeout)
-        return self._compress_for_uplink(main_jpg, 640, 65)
+    def _fetch_camera(self, camera: str, timeout: float) -> Tuple[Optional[bytes], Optional[dict]]:
+        image, status, pose = fetch_drone_snapshot(
+            self._drone_host, self._drone_port, f"/snapshot/{camera}.jpg", timeout)
+        if camera == "main" and image is None and status in (404, 405, 501):
+            image, _, pose = fetch_drone_snapshot(self._drone_host, self._drone_port, "/snapshot.jpg", timeout)
 
-    def _fetch_opt_camera(self, timeout: float = 0.9) -> Optional[bytes]:
-        """Забирает и облегчает кадр OPT (/snapshot/opt.jpg; 404/503 игнорируются)."""
-        opt_jpg, _ = self._fetch_drone_jpeg("/snapshot/opt.jpg", timeout=timeout)
-        return self._compress_for_uplink(opt_jpg, 640, 58)
-
-    def _fetch_dual_cameras(self) -> Tuple[Optional[bytes], Optional[bytes]]:
-        """
-        Забирает кадры MAIN (/snapshot/main.jpg с фоллбэком на /snapshot.jpg)
-        и OPT (/snapshot/opt.jpg, опционально; 404/503 игнорируются) и облегчает под LTE/Tailscale.
-        """
-        return self._fetch_main_camera(timeout=1.2), self._fetch_opt_camera(timeout=0.9)
+        quality = 65 if camera == "main" else 58
+        return self._compress_for_uplink(image, 640, quality), pose
 
     def _refresh_host_state_once(self, include_scan: bool = False) -> None:
         if self._host_state_provider is None:
@@ -435,6 +411,9 @@ class UplinkRelayClient:
         headers = {"Accept": "application/json", "Connection": "close"}
         body_bytes: Optional[bytes] = None
         if method not in ("GET", "HEAD"):
+            control_token = os.environ.get("DRONE_CONTROL_TOKEN", "").strip()
+            if control_token:
+                headers["Authorization"] = f"Bearer {control_token}"
             body_bytes = json.dumps(payload if payload is not None else {}, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=utf-8"
             headers["Content-Length"] = str(len(body_bytes))
@@ -610,14 +589,16 @@ class UplinkRelayClient:
                 #    с мгновенной защитой от ухода 10.42.0.1 в CGNAT iPhone на macOS.
                 main_jpg: Optional[bytes] = None
                 opt_jpg: Optional[bytes] = None
+                main_pose = None
+                opt_pose = None
                 if self._is_drone_subnet_ready():
                     fut_status = fetch_pool.submit(self._fetch_drone_status, 1.2)
-                    fut_main = fetch_pool.submit(self._fetch_main_camera, 1.2)
-                    fut_opt = fetch_pool.submit(self._fetch_opt_camera, 0.9)
+                    fut_main = fetch_pool.submit(self._fetch_camera, "main", 1.2)
+                    fut_opt = fetch_pool.submit(self._fetch_camera, "opt", 0.9)
 
                     drone_status, drone_reachable, drone_err = fut_status.result()
-                    main_jpg = fut_main.result()
-                    opt_jpg = fut_opt.result()
+                    main_jpg, main_pose = fut_main.result()
+                    opt_jpg, opt_pose = fut_opt.result()
                     if not drone_reachable and (main_jpg is not None or opt_jpg is not None):
                         drone_reachable = True
                 else:
@@ -642,6 +623,8 @@ class UplinkRelayClient:
                     "status": drone_status,
                     "main_b64": main_b64,
                     "opt_b64": opt_b64,
+                    "main_pose": main_pose,
+                    "opt_pose": opt_pose,
                     "cmd_results": batch_results,
                 }
                 now_m = time.monotonic()
