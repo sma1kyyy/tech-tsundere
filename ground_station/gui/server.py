@@ -560,7 +560,7 @@ def _build_preflight_summary(
 
 
 # --------------------------------------------------------------------------- HTTP Request Handler
-def make_handler(received_dir: Path, bridge: DroneBridge):
+def make_handler(received_dir: Path, bridge: DroneBridge, demo_only: bool = False):
     received_root = received_dir.resolve()
 
     class Handler(BaseHTTPRequestHandler):
@@ -673,6 +673,9 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def do_GET(self) -> None:
             path = unquote(urlparse(self.path).path)
+            if demo_only and path in {"/api/wifi/current", "/api/wifi/scan"}:
+                self._send_json({"ok": False, "error": "Недоступно в публичном демо"}, 403)
+                return
 
             if path in ("/", "/index.html"):
                 index = WEB_DIR / "index.html"
@@ -924,10 +927,21 @@ def make_handler(received_dir: Path, bridge: DroneBridge):
 
         def do_POST(self) -> None:
             path = unquote(urlparse(self.path).path)
+            if demo_only and path in {
+                "/api/wifi/connect", "/api/drone/connect", "/api/drone/quick_reconnect",
+                "/api/relay/client", "/api/relay/push", "/api/vision/config",
+                "/api/stitch", "/api/detect", "/api/studio/extract",
+            }:
+                self._send_json({"ok": False, "error": "Недоступно в публичном демо"}, 403)
+                return
             try:
                 body = self._read_body()
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"Некорректный JSON: {exc}"}, 400)
+                return
+
+            if demo_only and (path == "/api/sim/toggle" and not bool(body.get("enabled", True))):
+                self._send_json({"ok": False, "error": "Публичное демо работает только в симуляторе"}, 403)
                 return
 
             try:
@@ -1140,6 +1154,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--received", type=Path, default=DEFAULT_RECEIVED)
+    parser.add_argument("--demo-only", action="store_true", help="Публичное демо без доступа к физическому борту и Wi-Fi")
     parser.add_argument(
         "--sim",
         "--sim-default",
@@ -1153,12 +1168,14 @@ def main() -> None:
         help="Автоматически запустить полевой ретранслятор (Wi-Fi Mac + камеры дрона) на удалённый сервер",
     )
     args = parser.parse_args()
+    if args.demo_only and not args.sim:
+        parser.error("--demo-only требует --sim")
 
     bridge = DroneBridge(received_dir=args.received, sim_enabled=args.sim)
     if args.relay_to.strip():
         r_res = bridge.configure_relay_client(True, args.relay_to.strip())
         print(f"[tech-tsundere | Mac Relay] Автоподключение к облаку {args.relay_to.strip()}: {r_res.get('ok')}", flush=True)
-    server = ReusableHTTPServer((args.host, args.port), make_handler(args.received, bridge))
+    server = ReusableHTTPServer((args.host, args.port), make_handler(args.received, bridge, demo_only=args.demo_only))
     sim_tag = " [3D-SIM ACTIVE]" if args.sim else ""
     print(f"[tech-tsundere | Цундере V3] Веб-сервис запущен: http://{args.host}:{args.port}{sim_tag}", flush=True)
     try:
