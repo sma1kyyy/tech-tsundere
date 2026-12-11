@@ -1,4 +1,4 @@
-import { sceneController } from './scene.js';
+import { sceneController } from './scene.js?v=web-final-2';
 import { store, Api } from './api.js';
 import { HOTSPOT_META, LeaderOverlay, HudWindowManager } from './hotspots_hud.js';
 import { PANEL_ORDER, getWindowSpec } from './panels.js';
