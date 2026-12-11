@@ -26,6 +26,7 @@ import argparse
 from collections import deque
 from datetime import datetime, timezone
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -298,8 +299,15 @@ class DroneAgent:
         _servo_cls: Any = None,
         _servo_priority: Any = None,
         _start_threads: bool = True,
+        vision_weights: Optional[str] = None,
+        vision_calibration: Optional[str] = None,
+        vision_device: str = "auto",
+        vision_interval_s: float = 0.7,
+        vision_output_dir: Optional[Path] = None,
+        control_token: Optional[str] = None,
     ) -> None:
         self.stream_name = stream_name
+        self.control_token = control_token
         self.target_fps = fps
         self._running = True
 
@@ -336,6 +344,7 @@ class DroneAgent:
         self.opt_camera_ok = False
         self.opt_camera_fps = 0.0
         self._latest_opt_jpeg: Optional[bytes] = None
+        self._latest_opt_pose: Optional[Dict[str, Any]] = None
         self._opt_frame_seq = 0
         self._opt_frame_lock = threading.Lock()
         self._opt_frame_cond = threading.Condition(self._opt_frame_lock)
@@ -388,6 +397,24 @@ class DroneAgent:
             "dist_m": None,
             "time": time.time(),
         }
+
+        self.onboard_vision: Any = None
+        if vision_weights or vision_calibration:
+            if not vision_weights or not vision_calibration:
+                raise ValueError("Onboard vision needs both local weights and OPT calibration")
+            try:
+                from pioneer_kit.onboard_vision import NadirCalibration, OnboardVision
+            except ModuleNotFoundError:
+                from onboard_vision import NadirCalibration, OnboardVision
+
+            calibration = NadirCalibration.load(vision_calibration)
+            run_id = datetime.now(timezone.utc).strftime("vision_%Y%m%d_%H%M%S")
+            output_dir = vision_output_dir or (OUTBOX / run_id)
+            self.onboard_vision = OnboardVision(
+                vision_weights, calibration, output_dir,
+                frame_source=self._wait_next_vision_frame,
+                device=vision_device, interval_s=vision_interval_s,
+            )
 
         if _drone is not None:
             self.drone = _drone
@@ -444,6 +471,8 @@ class DroneAgent:
             self._servo_thread.start()
             self._tele_thread = threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True)
             self._tele_thread.start()
+            if self.onboard_vision is not None:
+                self.onboard_vision.start()
 
     def log(self, msg: str) -> None:
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
@@ -651,8 +680,11 @@ class DroneAgent:
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if ok:
                     data = jpg.tobytes()
+                    with self._tele_lock:
+                        frame_pose = dict(self.telemetry)
                     with self._opt_frame_cond:
                         self._latest_opt_jpeg = data
+                        self._latest_opt_pose = frame_pose
                         self._opt_frame_seq += 1
                         self._opt_frame_cond.notify_all()
                 frames += 1
@@ -810,6 +842,12 @@ class DroneAgent:
         with self._tele_lock:
             cached = str(self.telemetry.get("nav_system") or "UNKNOWN")
         return cached
+
+    def _wait_next_vision_frame(self, last_seq: int, timeout: float) -> Tuple[Optional[bytes], int, Dict[str, Any]]:
+        with self._opt_frame_cond:
+            if self._opt_frame_seq == last_seq and self._running:
+                self._opt_frame_cond.wait(timeout=timeout)
+            return self._latest_opt_jpeg, self._opt_frame_seq, dict(self._latest_opt_pose or {})
 
     def _telemetry_loop(self) -> None:
         nav_refresh_t = 0.0
@@ -1063,6 +1101,7 @@ class DroneAgent:
             "arbitrary_start_fix": True,
             "nose_first_fix": True,
             "agent_version": AGENT_VERSION,
+            "onboard_vision": self.onboard_vision.status() if self.onboard_vision else {"enabled": False},
             "logs": list(self.logs),
         }
 
@@ -1228,6 +1267,9 @@ class DroneAgent:
                 raise RuntimeError(
                     f"Низкий заряд АКБ: {batt[0] if batt else 'нет данных'} V (< {MIN_TAKEOFF_BATTERY_V} V)"
                 )
+
+            if self.onboard_vision is not None:
+                self.onboard_vision.begin_sortie()
 
             self.emergency.clear()
             self.stop_event.clear()
@@ -1518,6 +1560,9 @@ class DroneAgent:
             alt = clamp(altitude_m, 0.85, 2.05)
             hover = clamp(hover_s, 0.8, 6.0)
             gimbal_clamped = clamp(gimbal_deg, GIMBAL_MIN_DEG, GIMBAL_MAX_DEG)
+
+            if self.onboard_vision is not None:
+                self.onboard_vision.begin_sortie()
 
             self.emergency.clear()
             self.stop_event.clear()
@@ -1907,6 +1952,8 @@ class DroneAgent:
 
     def close(self) -> None:
         self._running = False
+        if self.onboard_vision is not None:
+            self.onboard_vision.close()
         with self._main_frame_cond:
             self._main_frame_cond.notify_all()
         with self._opt_frame_cond:
@@ -1937,7 +1984,7 @@ def make_handler(agent: DroneAgent):
         def _send_cors(self) -> None:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
         def _send_json(self, data: Dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -2005,6 +2052,13 @@ def make_handler(agent: DroneAgent):
             path = self.path.split("?", 1)[0]
             if path == "/status":
                 self._send_json(agent.get_status())
+            elif path == "/vision/status":
+                self._send_json(agent.onboard_vision.status() if agent.onboard_vision else {"enabled": False})
+            elif path == "/vision/map.geojson":
+                if agent.onboard_vision is None:
+                    self.send_error(503, "Onboard vision is not configured")
+                else:
+                    self._send_json(agent.onboard_vision.feature_collection())
             elif path in ("/snapshot.jpg", "/snapshot/main.jpg"):
                 self._send_jpeg(agent.get_main_snapshot(), "MAIN")
             elif path == "/snapshot/opt.jpg":
@@ -2047,6 +2101,12 @@ def make_handler(agent: DroneAgent):
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
+            if agent.control_token:
+                received = self.headers.get("Authorization", "")
+                expected = f"Bearer {agent.control_token}"
+                if not hmac.compare_digest(received, expected):
+                    self._send_json({"ok": False, "error": "Control token required"}, status=401)
+                    return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw_body = self.rfile.read(length) if length > 0 else b"{}"
@@ -2124,10 +2184,26 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--stream", default="MAIN")
     parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--vision-weights", help="Local pretrained trash model on the drone; no download")
+    parser.add_argument("--vision-calibration", help="Measured OPT camera intrinsics and orientation JSON")
+    parser.add_argument("--vision-device", default="auto", help="Inference device supported by the installed runtime")
+    parser.add_argument("--vision-interval", type=float, default=0.7, help="Seconds between OPT inference frames")
+    parser.add_argument("--control-token-file", type=Path, help="Require bearer token for flight commands")
     args = parser.parse_args()
 
+    control_token = None
+    if args.control_token_file:
+        control_token = args.control_token_file.read_text(encoding="utf-8").strip()
+        if len(control_token) < 32:
+            parser.error("Control token file must contain at least 32 characters")
+
     Path("/tmp/drone_agent.pid").write_text(str(os.getpid()), encoding="utf-8")
-    agent = DroneAgent(stream_name=args.stream, fps=args.fps)
+    agent = DroneAgent(
+        stream_name=args.stream, fps=args.fps,
+        vision_weights=args.vision_weights, vision_calibration=args.vision_calibration,
+        vision_device=args.vision_device, vision_interval_s=args.vision_interval,
+        control_token=control_token,
+    )
     srv = ReusableHTTPServer((args.host, args.port), make_handler(agent))
     print(
         f"[drone_agent] Ready ({AGENT_VERSION}) on http://{args.host}:{args.port} (HTTP /snapshot/main.jpg & /snapshot/opt.jpg)",
