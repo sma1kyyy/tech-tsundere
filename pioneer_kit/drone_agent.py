@@ -1020,8 +1020,10 @@ class DroneAgent:
             nav_ok_since = self._nav_ok_since
         if nav_ok_since is None or time.monotonic() - nav_ok_since < NAV_STABLE_BEFORE_TAKEOFF_S:
             blockers.append(f"Навигация должна быть стабильной {NAV_STABLE_BEFORE_TAKEOFF_S:.0f} с")
-        if not self.camera_ok and not self.opt_camera_ok:
-            blockers.append("Обе камеры (MAIN и OPT) ещё не отдают кадры")
+        if not self._latest_opt_jpeg or self.opt_camera_fps <= 0:
+            blockers.append("Нижняя камера OPT не отдаёт кадры для карты")
+        if not self._latest_main_jpeg or self.camera_fps <= 0:
+            blockers.append("Передняя камера MAIN не отдаёт кадры")
         return (len(blockers) == 0, blockers)
 
     def _check_preflight_nav_ready(self) -> Optional[Dict[str, Any]]:
