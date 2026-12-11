@@ -460,6 +460,12 @@ function bootstrap() {
     if (pod) pod.removeAttribute('hidden');
     document.body.classList.add('studio-open');
   }
+
+  /* Отладочный доступ к сцене: открывается только по ?debug=1,
+     нужен для проверки ракурсов и состояния модели. */
+  if (/(^|[?&])debug=1/.test(location.search)) {
+    window.__scene = sceneController;
+  }
 }
 
 bootstrap();

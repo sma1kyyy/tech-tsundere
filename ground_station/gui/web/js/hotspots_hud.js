@@ -575,7 +575,7 @@ function ensureTacticalHudStyles() {
       left: 0;
       top: 0;
       z-index: 12;
-      width: 312px;
+      width: 360px;
       max-width: calc(100vw - 24px);
       pointer-events: none;
       will-change: transform;
@@ -600,7 +600,10 @@ function ensureTacticalHudStyles() {
       border-radius: 2px;
       box-shadow: var(--shadow-lg, 0 4px 12px rgba(0,0,0,.55), 0 36px 84px -18px rgba(0,0,0,.86));
       color: var(--ink, #E6EDF5);
-      overflow: hidden;
+      max-height: 70vh;
+      overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
       opacity: 0;
       transform: scale(0.96);
       transform-origin: center center;
@@ -689,10 +692,8 @@ function ensureTacticalHudStyles() {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      max-height: 310px;
-      overflow-y: auto;
-      overflow-x: hidden;
-      overscroll-behavior: contain;
+      max-height: none;
+      overflow: visible;
       font-size: 11.5px;
     }
 
@@ -701,7 +702,10 @@ function ensureTacticalHudStyles() {
       align-items: center;
       padding: 6px 10px 8px;
       border-top: 1px solid var(--line, rgba(216, 226, 238, 0.11));
-      background: var(--paper, #0E1218);
+      background: var(--card-solid, #10151C);
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
     }
     .hud-hc-open-btn {
       appearance: none;
@@ -3203,20 +3207,17 @@ export class HudWindowManager {
 
     const minWidth = Math.max(240, Math.min(vw - 16, Number(spec.minWidth) || 310));
     const minHeight = Math.max(150, Math.min(vh - 64, Number(spec.minHeight) || 190));
-    const initWidth = Math.max(minWidth, Math.min(vw - 24, Number(spec.width) || 396));
+    // Окно: ширина — по панели, но не шире экрана минус поля; высота — не выше 76 % экрана
+    const maxWinHeight = Math.max(minHeight, Math.round(vh * 0.76));
+    const initWidth = Math.max(minWidth, Math.min(vw - 48, Number(spec.width) || 396));
     const hasExplicitHeight = Number.isFinite(Number(spec.height)) && Number(spec.height) > 0;
     const estHeight = hasExplicitHeight
-      ? Math.max(minHeight, Math.min(vh - 76, Number(spec.height)))
-      : Math.min(vh - 96, 430);
+      ? Math.min(maxWinHeight, Math.max(minHeight, Number(spec.height)))
+      : Math.min(maxWinHeight, 430);
 
+    // Первое размещение: половина экрана, где больше свободного места
     const preferredSide = spec.side || (meta && meta.preferredSide) || 'left';
-    const hasExplicitCoords = Number.isFinite(Number(spec.x)) && Number.isFinite(Number(spec.y));
-    const slotOccupied = hasExplicitCoords && Array.from(this._windows.values()).some(
-      (w) => Math.hypot(w.x - Number(spec.x), w.y - Number(spec.y)) < 90
-    );
-    const pos = (hasExplicitCoords && !slotOccupied)
-      ? this._clampPosition(Number(spec.x), Number(spec.y), initWidth, 42)
-      : this._pickSmartPeripheralSlot(initWidth, estHeight, slotOccupied ? (preferredSide === 'left' ? 'right' : 'left') : preferredSide);
+    const pos = this._pickSidePlacement(initWidth, estHeight, preferredSide);
 
     const codeText = String(spec.code || (meta && meta.code) || `NODE · ${key.toUpperCase()}`);
     const titleText = String(spec.title || (meta && meta.title) || key.toUpperCase());
@@ -3398,6 +3399,7 @@ export class HudWindowManager {
       this._resizeObserver.observe(winEl);
     }
     this.focusWindow(key);
+    this._scheduleDroneCheck(entry);
 
     if (typeof entry.spec.onMount === 'function') {
       try {
@@ -3518,6 +3520,121 @@ export class HudWindowManager {
       }
       entry.winEl.style.maxHeight = `${Math.max(entry.minHeight, vh - entry.y - 12)}px`;
     }
+  }
+
+  /* Габариты дрона на экране: берём 3D-якоря узлов из SVG-выносков.
+     Нужны, чтобы окно не наезжало на модель. */
+  _measureDroneBounds() {
+    if (typeof document === 'undefined') return null;
+    const svg = document.getElementById('leader-svg');
+    if (!svg || typeof svg.querySelectorAll !== 'function') return null;
+    const lines = svg.querySelectorAll('g.hud-leader-group[data-node-id] polyline.hud-leader-line');
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, count = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const raw = (lines[i].getAttribute('points') || '').trim().split(/\s+/)[0] || '';
+      const parts = raw.split(',');
+      const x = parseFloat(parts[0]);
+      const y = parseFloat(parts[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      count += 1;
+    }
+    if (!count) return null;
+    const padX = Math.max(36, (maxX - minX) * 0.10);
+    const padY = Math.max(28, (maxY - minY) * 0.12);
+    return {
+      x: minX - padX,
+      y: minY - padY,
+      w: (maxX - minX) + padX * 2,
+      h: (maxY - minY) + padY * 2
+    };
+  }
+
+  _windowRects(fallbackH) {
+    const rects = [];
+    for (const entry of this._windows.values()) {
+      rects.push({
+        x: entry.x,
+        y: entry.y,
+        w: entry.cachedW || entry.width,
+        h: entry.minimized ? 44 : (entry.cachedH || entry.explicitHeight || fallbackH || 240)
+      });
+    }
+    return rects;
+  }
+
+  /* Первое размещение окна: та половина экрана, где больше свободного места,
+     отступ 24 px от краёв. Дрон считаем занимающим центр кадра. */
+  _pickSidePlacement(width, height, preferredSide = 'left', forceSide = null) {
+    const vw = Math.max(320, window.innerWidth || 1280);
+    const vh = Math.max(240, window.innerHeight || 800);
+    const margin = 24;
+    const topSafe = 56;
+    const botSafe = 16;
+
+    const drone = this._measureDroneBounds();
+    const others = this._windowRects(height);
+    const midX = Math.round(vw / 2);
+
+    const sides = [
+      { side: 'left', x: margin, bandX: margin, bandW: Math.max(0, midX - margin) },
+      { side: 'right', x: Math.max(margin, vw - width - margin), bandX: midX, bandW: Math.max(0, vw - margin - midX) }
+    ];
+
+    let best = null;
+    for (const s of sides) {
+      const band = { x: s.bandX, y: topSafe, w: s.bandW, h: Math.max(0, vh - topSafe - botSafe) };
+      let free = band.w * band.h;
+      for (const r of others) free -= rectOverlapArea(band, r);
+      const rect = { x: s.x, y: topSafe, w: width, h: height };
+      const over = drone ? rectOverlapArea(rect, drone) : 0;
+      const fits = s.bandW >= width;
+      const forced = forceSide && s.side === forceSide ? 1e9 : 0;
+      const score = free - over * 3 + (fits ? 1e6 : 0) + forced + (s.side === preferredSide ? 0 : 1);
+      if (!best || score > best.score) best = { side: s.side, x: s.x, score, fits, over };
+    }
+
+    // Вертикально — под уже открытые окна этой колонки
+    let y = topSafe;
+    for (const r of others) {
+      if (r.x < best.x + width && r.x + r.w > best.x) {
+        const below = r.y + r.h + 12;
+        if (below > y) y = below;
+      }
+    }
+    y = Math.max(topSafe, Math.min(y, Math.max(topSafe, vh - height - botSafe)));
+
+    return { x: best.x, y };
+  }
+
+  /* Камера переезжает на открытый узел — после её перехода проверяем,
+     не накрыло ли окно модель, и при необходимости переносим в другую половину. */
+  _scheduleDroneCheck(entry) {
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+    if (this._droneCheckTimer) window.clearTimeout(this._droneCheckTimer);
+    this._droneCheckTimer = window.setTimeout(() => {
+      this._droneCheckTimer = null;
+      const live = this._windows.get(entry.id);
+      if (!live || live.minimized) return;
+      const w = live.cachedW || live.width;
+      const h = live.cachedH || live.explicitHeight || 240;
+      const drone = this._measureDroneBounds();
+      if (!drone) return;
+      if (rectOverlapArea({ x: live.x, y: live.y, w, h }, drone) <= 0) return;
+      const vw = Math.max(320, window.innerWidth || 1280);
+      const opposite = live.x + w / 2 < vw / 2 ? 'right' : 'left';
+      const alt = this._pickSidePlacement(w, h, opposite, opposite);
+      if (alt.x === live.x && alt.y === live.y) return;
+      live.x = alt.x;
+      live.y = alt.y;
+      live.winEl.style.left = `${alt.x}px`;
+      live.winEl.style.top = `${alt.y}px`;
+      const vh = Math.max(240, window.innerHeight || 800);
+      live.winEl.style.maxHeight = `${Math.max(live.minHeight, vh - alt.y - 14)}px`;
+    }, 1200);
   }
 
   _pickSmartPeripheralSlot(width, height, preferredSide = 'left') {

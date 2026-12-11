@@ -2124,7 +2124,10 @@ export class DroneScene {
     this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost, 7.2, dt);
 
     const explodeShiftX = this.explodeProgress * 0.16;
-    const goalX = this.camLookGoal.x + explodeShiftX + (this.telemetryAirborne ? this.droneRig.position.x * 0.7 : 0);
+    /* Когда вниз едет текстовый разбор, дрон уходит в свободную левую
+       часть кадра, чтобы оставаться видимым за матовое стекло. */
+    const scrollShiftX = this.explodeProgress * 0.11;
+    const goalX = this.camLookGoal.x + explodeShiftX + scrollShiftX + (this.telemetryAirborne ? this.droneRig.position.x * 0.7 : 0);
     const goalY = this.camLookGoal.y + (this.telemetryAirborne ? this.droneRig.position.y * 0.85 : 0);
     const goalZ = this.camLookGoal.z + (this.telemetryAirborne ? this.droneRig.position.z * 0.7 : 0);
 

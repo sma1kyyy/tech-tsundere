@@ -2003,6 +2003,81 @@ body.studio-open .studio-pod { display: flex !important; }
   -webkit-backdrop-filter: none !important;
 }
 
+/* ---------- окна узлов: шапка + прокручиваемое тело ---------- */
+
+.hud-win {
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+.hud-win > .hud-win-body,
+.hud-win .hp-body,
+.hud-win .hp-panel-body,
+.hud-win .hp-scroll {
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  min-height: 0;
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+}
+.hud-win .hud-win-head {
+  flex: 0 0 auto;
+}
+.hud-win .hud-win-body::-webkit-scrollbar,
+.hud-win .hp-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.hud-win .hud-win-body::-webkit-scrollbar-thumb,
+.hud-win .hp-scroll::-webkit-scrollbar-thumb {
+  background: rgba(28, 27, 24, .22);
+  border-radius: 3px;
+}
+.hud-win table,
+.hud-win .hp-spec-table,
+.hud-win .hp-grid {
+  max-width: 100%;
+}
+.hud-win img {
+  max-width: 100%;
+}
+
+/* ---------- панели узлов: светлая бумага, без коробок ---------- */
+
+.hud-panel {
+  gap: 12px !important;
+}
+.hp-section {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--line) !important;
+  border-radius: 0 !important;
+  padding: 11px 0 0 !important;
+  gap: 9px !important;
+}
+.hud-panel > .hp-section:first-child {
+  border-top: 0 !important;
+  padding-top: 0 !important;
+}
+.hp-kv,
+.hp-metric-cell {
+  background: transparent !important;
+  border: 0 !important;
+  border-left: 1px solid var(--line) !important;
+  border-radius: 0 !important;
+  padding: 1px 0 1px 9px !important;
+}
+.hp-blocker-line {
+  background: var(--amber-bg) !important;
+  color: var(--ink-2) !important;
+  border-left-color: var(--amber) !important;
+}
+.hp-sec-tag {
+  color: var(--ink-3) !important;
+}
+.hp-subnote {
+  color: var(--ink-3) !important;
+}
+
 /* ---------- мобильный ---------- */
 
 @media (max-width: 720px) {
@@ -2025,16 +2100,37 @@ body.studio-open .studio-pod { display: flex !important; }
 
 /* ---------- карточка по наведению: лёгкая группа у детали, не окно ---------- */
 
-.hud-hover-card { width: 288px !important; }
+.hud-hover-card { width: 360px !important; }
 .hud-hc-shell {
   background: var(--card) !important;
   border: 0 !important;
   border-radius: 6px !important;
   box-shadow: var(--shadow) !important;
   color: var(--ink) !important;
-  padding: 13px 15px !important;
-  overflow: visible !important;
+  padding: 0 !important;
+  max-height: 70vh !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
   transition: opacity var(--dur-card) var(--ease), transform var(--dur-card) var(--ease) !important;
+}
+/* Заголовок и главное действие остаются на виду при прокрутке тела карточки */
+.hud-hc-shell .hc-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--card);
+  padding-top: 10px;
+  margin-top: -10px;
+}
+.hud-hc-shell .hud-hc-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  background: var(--card);
+}
+.hc-wrap {
+  max-width: 360px !important;
 }
 .hud-hover-card.is-open .hud-hc-shell {
   border-color: transparent !important;
