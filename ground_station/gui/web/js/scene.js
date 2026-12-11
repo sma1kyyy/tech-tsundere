@@ -1082,7 +1082,7 @@ export class DroneScene {
       ]);
       this.cageWalls = buildCageWalls();
       this.trash = buildTrashItems();
-      for (const [group, opacity] of [[this.cageWalls.group, 0.035], [this.trash.group, 0.12]]) {
+      for (const [group, opacity] of [[this.cageWalls.group, 0.035], [this.trash.group, 0.06]]) {
         const materials = new Set();
         group.traverse((part) => {
           if (!part.isMesh && !part.isLine && !part.isPoints) return;
@@ -2219,7 +2219,8 @@ export class DroneScene {
     this.orbit.el = damp(this.orbit.el, this.orbit.targetEl, orbitLambda, dt);
     const viewportAspect = Math.max(0.2, this.camera.aspect || 1);
     const fitNarrowScreen = clamp(0.65 / viewportAspect, 1, 1.65);
-    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * fitNarrowScreen, 4.4, dt);
+    const fillWideScreen = this.focusedHotspot ? 1 : clamp(1.2 / viewportAspect, 0.64, 1);
+    this.orbit.dist = damp(this.orbit.dist, this.orbit.targetDist * scrollDistBoost * fitNarrowScreen * fillWideScreen, 4.4, dt);
 
     const explodeShiftX = this.explodeProgress * 0.16;
     const goalX = this.camLookGoal.x + explodeShiftX + (this.telemetryAirborne ? this.droneRig.position.x * 0.7 : 0);
