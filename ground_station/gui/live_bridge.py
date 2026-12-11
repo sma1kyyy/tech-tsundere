@@ -586,6 +586,7 @@ class DroneBridge:
         self._detections_main: List[Dict[str, Any]] = []
         self._detections_opt: List[Dict[str, Any]] = []
         self._yolo_ready: bool = False
+        self._last_stream_view_ts: float = 0.0
 
         self._main_fps: float = 0.0
         self._opt_fps: float = 0.0
@@ -2561,6 +2562,13 @@ expect {{
                 time.sleep(0.15)
                 continue
 
+            # A public demo can sit open for hours with no camera viewer.
+            # Keep the last detections cached and resume inference as soon as
+            # the MJPEG feed is requested. Real drone processing is unaffected.
+            if self.sim_enabled and time.monotonic() - self._last_stream_view_ts > 4.0:
+                time.sleep(0.35)
+                continue
+
             with self._frame_lock:
                 stream_active = self._stream_connected
                 main_frame = self._raw_main_bgr.copy() if (self._main_connected and self._raw_main_bgr is not None) else None
@@ -2773,6 +2781,7 @@ expect {{
 
     def wait_mjpeg_frame(self, stream: str, last_seq: int, timeout: float = 0.25) -> Tuple[bytes, int, bool]:
         """Ждёт следующий свежий кадр для плавной выдачи MJPEG в браузер без лишнего polling."""
+        self._last_stream_view_ts = time.monotonic()
         is_opt = stream == "opt"
         cond = self._opt_cond if is_opt else self._main_cond
         with cond:
