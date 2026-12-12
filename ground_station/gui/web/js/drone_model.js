@@ -1531,7 +1531,9 @@ export class PioneerMini2Model {
       new THREE.Mesh(tubGeo, this._mat('chassis', 'hullLight')),
       'chassis'
     );
-    tub.position.set(0, 0.026, 0.003);
+    // Низ корпуса убран вглубь оболочки: раньше он торчал белым «ящиком»
+    tub.scale.set(0.84, 0.40, 0.86);
+    tub.position.set(0, 0.042, 0.003);
     g.add(tub);
     this._addCadEdges(tub, 'chassis', 36, 0.14);
 

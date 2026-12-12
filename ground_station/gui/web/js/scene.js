@@ -2147,7 +2147,8 @@ export class DroneScene {
     this.optFloorGridMesh.rotation.set(-Math.PI / 2, 0, -yaw);
     this.optFloorGridMesh.scale.set(gridSpan, gridSpan, 1);
     this.optFloorGridMat.uniforms.uTime.value = this.timeSec;
-    this.optFloorGridMat.uniforms.uOpacity.value = this._optScanProgress * 0.96;
+    // Сетка захвата на полу — лёгкая проекция, а не синий ковёр
+    this.optFloorGridMat.uniforms.uOpacity.value = this._optScanProgress * 0.32;
 
     // 3. OV9281 4 Corner Frustum Rays tethering belly lens to floor grid corners
     this.optPyramidLines.visible = true;

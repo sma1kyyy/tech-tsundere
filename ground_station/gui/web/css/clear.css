@@ -148,3 +148,156 @@ body.has-task-window #quick-dock .qd-item.is-active .qd-key { color: var(--accen
   }
   .orbit-hint { background: rgba(240,238,232,.92) !important; }
 }
+
+/* ============================================================================
+   6. НИЖНИЙ ДОК: парящий ряд вкладок прямо на сцене
+   Полосы quiet.css (полноэкранная плита снизу) больше нет: док — это ряд
+   иконок и подписей по центру вьюпорта, без заливки, рамки, тени и
+   backdrop-filter. Активная вкладка — оранжевая с тонкой линией снизу,
+   остальные — спокойный серый var(--ink-2).
+   ========================================================================== */
+
+#quick-dock,
+body.has-task-window #quick-dock {
+  top: auto !important;
+  right: auto !important;
+  left: 50% !important;
+  bottom: 34px !important;
+  width: auto !important;
+  max-width: calc(100vw - 32px) !important;
+  height: auto !important;
+  transform: translateX(-50%) !important;
+  display: inline-flex !important;
+  align-items: flex-end !important;
+  justify-content: center !important;
+  gap: clamp(16px, 2.2vw, 32px) !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+#quick-dock .qd-item,
+body.has-task-window #quick-dock .qd-item {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  padding: 22px 2px 0 !important;
+  gap: 8px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--ink-2) !important;
+}
+#quick-dock .qd-item:hover,
+body.has-task-window #quick-dock .qd-item:hover {
+  background: transparent !important;
+  color: var(--ink) !important;
+}
+#quick-dock .qd-item.is-active,
+body.has-task-window #quick-dock .qd-item.is-active {
+  background: transparent !important;
+  color: var(--accent) !important;
+}
+#quick-dock .qd-item.is-active::after,
+body.has-task-window #quick-dock .qd-item.is-active::after {
+  height: 1px !important;
+  background: var(--accent) !important;
+}
+#quick-dock .qd-lbl,
+body.has-task-window #quick-dock .qd-lbl { color: inherit !important; }
+
+/* ---------- мобильный: тот же прозрачный ряд по центру ---------- */
+@media (max-width: 720px) {
+  #quick-dock,
+  body.has-task-window #quick-dock {
+    bottom: 30px !important;
+    gap: 14px !important;
+  }
+  #quick-dock .qd-item,
+  body.has-task-window #quick-dock .qd-item {
+    padding: 12px 2px 0 !important;
+  }
+  /* шапка: длинное имя станции не должно выталкивать кнопки за экран */
+  .station-name {
+    font-size: 15px !important;
+    letter-spacing: -.01em !important;
+  }
+}
+
+
+/* ===== ОКНО УЗЛА: вернуть перетаскивание, свернуть и ресайз ===== */
+
+/* В «спокойной» теме кнопка свернуть, ручка ресайза и перетаскивание
+   были отключены — по замечанию заказчика окно должно снова двигаться
+   и сворачиваться. */
+#hud-windows .hud-win-min { display: inline-grid !important; }
+#hud-windows .hud-win-resize { display: grid !important; }
+#hud-windows .hud-win-head { cursor: grab !important; }
+#hud-windows .hud-win-head:active { cursor: grabbing !important; }
+#hud-windows .hud-win-min:hover,
+#hud-windows .hud-win-close:hover {
+  background: rgba(201, 80, 29, 0.10) !important;
+  border-color: transparent !important;
+  color: var(--accent, #c9501d) !important;
+}
+
+/* Кнопки внутри панелей — тихие, без заливок и толстых рамок. */
+.hp-btn {
+  background: transparent !important;
+  border: 1px solid rgba(28, 27, 24, 0.12) !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  color: var(--ink-2, #55524a) !important;
+}
+.hp-btn:hover {
+  border-color: rgba(201, 80, 29, 0.40) !important;
+  color: var(--accent, #c9501d) !important;
+}
+.hp-btn-accent {
+  background: rgba(201, 80, 29, 0.08) !important;
+  border-color: rgba(201, 80, 29, 0.28) !important;
+  color: var(--accent, #c9501d) !important;
+}
+.hp-btn-cyan {
+  background: transparent !important;
+  border-color: rgba(44, 110, 134, 0.28) !important;
+  color: var(--cyan, #2c6e86) !important;
+}
+.hp-btn-danger { color: var(--crimson, #b23a2c) !important; }
+.hp-chip {
+  background: transparent !important;
+  border-color: rgba(28, 27, 24, 0.10) !important;
+  color: var(--ink-2, #55524a) !important;
+}
+.hp-badge {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--ink-3, #8a857b) !important;
+}
+
+/* Сегменты в панелях — без заливки, тонкая линия, активный оранжевый. */
+.hp-seg-group {
+  background: transparent !important;
+  border: 1px solid rgba(28, 27, 24, 0.10) !important;
+  border-radius: 8px !important;
+  padding: 3px !important;
+  gap: 3px !important;
+}
+.hp-seg {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  color: var(--ink-2, #55524a) !important;
+}
+.hp-seg:hover { color: var(--ink, #1b1a17) !important; background: rgba(28, 27, 24, 0.04) !important; }
+.hp-seg.is-active {
+  background: rgba(201, 80, 29, 0.10) !important;
+  color: var(--accent, #c9501d) !important;
+}

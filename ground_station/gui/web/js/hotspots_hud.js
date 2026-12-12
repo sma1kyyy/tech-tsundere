@@ -1125,6 +1125,111 @@ function ensureTacticalHudStyles() {
         width: 284px;
       }
     }
+
+    /* ===== V4 · ПОДПИСИ И ОКНА ПОВЕРХ СВЕТЛОЙ СЦЕНЫ ===== */
+
+    /* Подпись узла — просто текст рядом с деталью, без «щитка». */
+    .hud-node-badge {
+      padding: 2px 4px 1px !important;
+      background: transparent !important;
+      border: 0 !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      color: var(--ink, #1b1a17) !important;
+      font-family: var(--sans, "Manrope", sans-serif) !important;
+      text-shadow: 0 1px 2px rgba(252, 251, 248, 0.8);
+      transition: opacity 0.18s var(--ease, cubic-bezier(.22,.61,.24,1)), color 0.18s var(--ease, cubic-bezier(.22,.61,.24,1)) !important;
+    }
+    .hud-node-badge:hover,
+    .hud-node-badge.is-hovered,
+    .hud-node-badge.is-active {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--accent, #c9501d) !important;
+    }
+    .hud-badge-head {
+      font-family: var(--sans, "Manrope", sans-serif) !important;
+      font-size: 11.5px !important;
+      font-weight: 600 !important;
+      letter-spacing: 0.01em !important;
+      text-transform: none !important;
+      gap: 6px !important;
+      color: var(--ink, #1b1a17) !important;
+    }
+    .hud-badge-idx {
+      font-family: var(--mono, "IBM Plex Mono", monospace) !important;
+      font-size: 9.5px !important;
+      font-weight: 500 !important;
+      letter-spacing: 0.06em !important;
+      color: var(--ink-3, #8a857b) !important;
+    }
+    .hud-badge-short { color: var(--ink, #1b1a17) !important; }
+    .hud-badge-pip {
+      width: 4px !important;
+      height: 4px !important;
+      border: 0 !important;
+      border-radius: 50% !important;
+      background: var(--ink-3, #8a857b) !important;
+    }
+    .hud-node-badge.is-hovered .hud-badge-pip,
+    .hud-node-badge.is-active .hud-badge-pip { background: var(--accent, #c9501d) !important; }
+    .hud-badge-metric {
+      font-family: var(--mono, "IBM Plex Mono", monospace) !important;
+      font-size: 9px !important;
+      color: var(--ink-3, #8a857b) !important;
+      border-top: 0 !important;
+      margin-top: 2px !important;
+      padding-top: 0 !important;
+    }
+    #leader-svg line, #leader-svg polyline, #leader-svg path {
+      stroke: var(--ink-3, #8a857b) !important;
+      stroke-opacity: 0.5 !important;
+    }
+
+    /* Окно узла: светлое, перетаскиваемое, со свернутой плашкой. */
+    .hud-win {
+      background: rgba(251, 250, 247, 0.95) !important;
+      border: 1px solid rgba(28, 27, 24, 0.10) !important;
+      border-radius: 8px !important;
+      box-shadow: 0 18px 48px -22px rgba(28, 27, 24, 0.45) !important;
+      color: var(--ink, #1b1a17) !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    .hud-win-head {
+      background: transparent !important;
+      border-bottom: 1px solid rgba(28, 27, 24, 0.08) !important;
+      cursor: grab;
+    }
+    .hud-win-head:hover { background: rgba(28, 27, 24, 0.035) !important; }
+    .hud-win.is-dragging {
+      box-shadow: 0 26px 60px -20px rgba(28, 27, 24, 0.5) !important;
+      cursor: grabbing;
+    }
+    .hud-win-btn {
+      background: transparent !important;
+      border: 0 !important;
+      border-radius: 5px !important;
+      color: var(--ink-2, #55524a) !important;
+    }
+    .hud-win-btn:hover {
+      background: rgba(201, 80, 29, 0.09) !important;
+      border-color: transparent !important;
+      color: var(--accent, #c9501d) !important;
+    }
+    .hud-win-close:hover {
+      background: rgba(201, 80, 29, 0.16) !important;
+      border-color: transparent !important;
+      color: var(--accent, #c9501d) !important;
+    }
+    .hud-win-body {
+      background: transparent !important;
+      color: var(--ink, #1b1a17) !important;
+    }
+    .hud-win.is-minimized { border-radius: 6px !important; }
+    .hud-win.is-minimized .hud-win-head { border-bottom-color: transparent !important; }
+    .hud-win-resize { color: var(--ink-3, #8a857b) !important; }
   `;
 
   document.head.prepend(styleEl);
