@@ -3301,7 +3301,8 @@ export class HudWindowManager {
       ? Math.max(minHeight, Math.min(vh - 76, Number(spec.height)))
       : Math.min(vh - 96, 430);
 
-    const preferredSide = spec.side || (meta && meta.preferredSide) || 'left';
+    // Окна открываются справа: слева теперь навигация и заголовок
+    const preferredSide = 'right';
     const hasExplicitCoords = Number.isFinite(Number(spec.x)) && Number.isFinite(Number(spec.y));
     const slotOccupied = hasExplicitCoords && Array.from(this._windows.values()).some(
       (w) => Math.hypot(w.x - Number(spec.x), w.y - Number(spec.y)) < 90
@@ -3309,6 +3310,8 @@ export class HudWindowManager {
     const pos = (hasExplicitCoords && !slotOccupied)
       ? this._clampPosition(Number(spec.x), Number(spec.y), initWidth, 42)
       : this._pickSmartPeripheralSlot(initWidth, estHeight, slotOccupied ? (preferredSide === 'left' ? 'right' : 'left') : preferredSide);
+    // Окно всегда справа: слева живёт навигация и заголовок сцены
+    if (pos.x < vw * 0.5) pos.x = Math.round(vw - initWidth - 18);
 
     const codeText = String(spec.code || (meta && meta.code) || `NODE · ${key.toUpperCase()}`);
     const titleText = String(spec.title || (meta && meta.title) || key.toUpperCase());
@@ -3598,7 +3601,10 @@ export class HudWindowManager {
 
     if (next) {
       entry.savedHeight = entry.explicitHeight;
-      entry.winEl.style.height = 'auto';
+      // Свёрнутое окно — узкая плашка в один заголовок
+      const headH = entry.headEl && entry.headEl.offsetHeight ? entry.headEl.offsetHeight : 44;
+      entry.winEl.style.height = `${headH}px`;
+      entry.winEl.style.maxHeight = `${headH}px`;
     } else {
       const vh = Math.max(240, window.innerHeight || 800);
       if (entry.savedHeight) {

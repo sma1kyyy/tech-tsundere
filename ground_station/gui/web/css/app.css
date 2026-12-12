@@ -2158,13 +2158,11 @@ body.is-landed .quick-dock { opacity: 1 !important; }
 /* Operator workspace: one quiet surface for the selected task. */
 .arch-showcase { display: block !important; pointer-events: auto !important; }
 #hud-windows .hud-win {
-  left: auto !important;
-  right: clamp(18px, 3vw, 46px) !important;
-  top: 76px !important;
+  /* Позицию окна ведёт JS (drag): не прибиваем left/right/top и высоту,
+     иначе окно нельзя перетащить и нельзя свернуть. */
   width: min(440px, calc(100vw - 36px)) !important;
-  height: calc(100dvh - 156px) !important;
-  max-height: none !important;
-  border: 1px solid rgba(32, 31, 28, .09) !important;
+  /* высоту и max-height ведёт JS: иначе окно нельзя ни свернуть, ни растянуть */
+  border: 0 !important;
   border-radius: 12px !important;
   background: #f7f6f2 !important;
   box-shadow: 0 20px 70px rgba(37, 34, 27, .12) !important;
@@ -2309,10 +2307,10 @@ body.has-task-window .hud-node-badge.is-visible { opacity: 0 !important; pointer
   body.has-task-window .tb-model,
   body.has-task-window .tb-btn { text-shadow: none !important; }
   #hud-windows .hud-win {
-    inset: 58px 0 58px !important;
+    inset: auto !important;
     width: 100vw !important;
-    height: calc(100dvh - 116px) !important;
-    max-height: none !important;
+    height: auto !important;
+    max-height: min(70vh, calc(100dvh - 140px)) !important;
     border: 0 !important;
     border-radius: 16px 16px 0 0 !important;
     animation-name: task-enter-mobile;

@@ -514,7 +514,8 @@ export function buildCageWalls() {
     s.receiveShadow = true;
     stripes.add(s);
   });
-  group.add(stripes);
+  // Разметка малярным скотчем убрана: пол должен быть чистой поверхностью.
+  stripes.visible = false;
 
   return { group, floor, stripes };
 }
