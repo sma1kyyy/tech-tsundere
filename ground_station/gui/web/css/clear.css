@@ -301,3 +301,14 @@ body.has-task-window #quick-dock .qd-lbl { color: inherit !important; }
   background: rgba(201, 80, 29, 0.10) !important;
   color: var(--accent, #c9501d) !important;
 }
+
+/* На узком экране шапка не должна обрезаться: убираем подпись
+   «Наземная станция» и кнопку «О проекте» (страница разбора —
+   прокруткой внизу). */
+@media (max-width: 560px) {
+  #top-bar { gap: 10px !important; padding: 0 12px !important; }
+  .station-purpose { display: none !important; }
+  #top-bar #btnAbout { display: none !important; }
+  #top-bar .tb-btn { font-size: 12px !important; padding: 6px 2px !important; }
+  #top-bar .tb-btn-danger { padding: 6px 9px !important; }
+}
