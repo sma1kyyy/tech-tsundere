@@ -63,9 +63,9 @@ const STUDIO_THEMES = {
     wireAmber: new THREE.Color(0xf59e0b),
   },
   cyclorama: {
-    bg: new THREE.Color(0xdce6df),
+    bg: new THREE.Color(0xeae8e2),
     fogDensity: 0.052,
-    floorColor: new THREE.Color(0xd3dfd8),
+    floorColor: new THREE.Color(0xe4e1d9),
     floorRoughness: 0.84,
     floorMetalness: 0.03,
     floorEnvIntensity: 0.23,

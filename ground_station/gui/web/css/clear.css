@@ -1,0 +1,150 @@
+/* ============================================================================
+   CLEAR.CSS — ПРОЗРАЧНАЯ СТАНЦИЯ
+   Подключается ПОСЛЕ css/quiet.css и перекрывает зелёную «тихую» тему:
+   верхняя шапка и нижний док — без плашек и рамок, только текст/иконки
+   прямо поверх 3D-сцены. Ни одного нового элемента на страницу не добавлено.
+   ========================================================================== */
+
+/* ---------- 1. ПАЛИТРА: тёплый свет вместо зелёного ---------- */
+:root {
+  --bg: #eceae4;
+  --paper: #f4f2ed;
+  --paper-2: #ebe8e1;
+  --paper-3: #e2ded5;
+  --card: #fbfaf7;
+  --card-solid: var(--card);
+  --card-active: var(--paper-3);
+  --ink: #1b1a17;
+  --ink-2: #55524a;
+  --ink-3: #8a857b;
+  --line: rgba(28, 27, 24, .10);
+  --line-2: rgba(28, 27, 24, .18);
+  --accent: #c9501d;
+  --accent-bg: rgba(201, 80, 29, .10);
+  --masthead: transparent;
+  --signal: #e2a33c;
+}
+
+/* ---------- 2. ШАПКА: прозрачная, текст лежит на сцене ---------- */
+#top-bar,
+body.has-task-window #top-bar {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: var(--ink) !important;
+}
+.station-name { color: var(--ink) !important; }
+.station-purpose {
+  color: var(--ink-3) !important;
+  border-left: 1px solid var(--line) !important;
+}
+.station-mode {
+  background: transparent !important;
+  color: var(--ink-2) !important;
+  border: 1px solid var(--line-2) !important;
+  border-radius: 20px;
+}
+.station-mode #tbMode { color: inherit !important; }
+.station-mode .tb-pulse {
+  background: var(--ink-3) !important;
+  box-shadow: none !important;
+}
+.station-mode .tb-pulse.is-cyan { background: var(--signal) !important; }
+.station-mode .tb-pulse.is-warn { background: #b9b3a8 !important; }
+
+#top-bar .tb-btn {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: var(--ink-2) !important;
+}
+#top-bar .tb-btn:hover { color: var(--accent) !important; }
+#top-bar .tb-btn-danger {
+  background: transparent !important;
+  border: 1px solid var(--line-2) !important;
+  color: var(--ink-2) !important;
+}
+#top-bar .tb-btn-danger:hover {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+
+/* ---------- 3. НИЖНИЙ ДОК: без плиты и рамок, только текст ---------- */
+#quick-dock,
+body.has-task-window #quick-dock {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+#quick-dock .qd-item,
+body.has-task-window #quick-dock .qd-item {
+  position: relative;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: var(--ink-2) !important;
+}
+#quick-dock .qd-item:hover,
+body.has-task-window #quick-dock .qd-item:hover {
+  background: transparent !important;
+  color: var(--ink) !important;
+}
+#quick-dock .qd-item.is-active,
+body.has-task-window #quick-dock .qd-item.is-active {
+  background: transparent !important;
+  color: var(--accent) !important;
+}
+#quick-dock .qd-item.is-active::after,
+body.has-task-window #quick-dock .qd-item.is-active::after {
+  display: block !important;
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+}
+#quick-dock .qd-lbl { color: inherit !important; }
+#quick-dock .qd-item.is-active .qd-lbl,
+body.has-task-window #quick-dock .qd-item.is-active .qd-lbl { color: var(--accent) !important; }
+#quick-dock .qd-key { color: var(--ink-2) !important; }
+#quick-dock .qd-item.is-active .qd-key,
+body.has-task-window #quick-dock .qd-item.is-active .qd-key { color: var(--accent) !important; }
+
+/* ---------- 4. ЗАГЛУШКА СЦЕНЫ: тёплый свет вместо зеленоватого ---------- */
+.static-aircraft #stage {
+  background: radial-gradient(ellipse at 63% 45%, #faf9f6 4%, #ece9e2 68%, #ddd9d0);
+}
+
+/* ---------- 5. МЕЛОЧИ: снять остатки зелёного оттенка, сохранить читаемость ---------- */
+.aircraft-heading h1 { color: var(--ink) !important; }
+.reconstruction-link:hover { color: var(--ink) !important; }
+.aircraft-caption {
+  background: linear-gradient(90deg, rgba(245,243,238,.97) 0%, rgba(245,243,238,.87) 46%, rgba(245,243,238,0) 100%) !important;
+}
+.aircraft-sensors { border-top-color: var(--line-2) !important; }
+.orbit-hint { color: var(--ink-2) !important; }
+/* светлая подложка-подпись в блоке «о проекте» — иначе текст на белом не читается */
+.field-frame { background: #23221f !important; }
+
+/* лёгкий светлый контур вокруг текста поверх сцены (как в app.css) */
+.station-name,
+.station-purpose,
+.station-mode,
+#top-bar .tb-btn,
+#quick-dock .qd-lbl {
+  text-shadow: 0 1px 2px rgba(248, 247, 241, .82);
+}
+
+@media (max-width: 700px) {
+  .aircraft-caption {
+    background: linear-gradient(180deg, rgba(245,243,238,.96) 12%, rgba(245,243,238,.82) 62%, transparent) !important;
+  }
+  .orbit-hint { background: rgba(240,238,232,.92) !important; }
+}
